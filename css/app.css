@@ -5,21 +5,13 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:-apple-system,BlinkMa
 button{font:inherit;border:0;cursor:pointer;color:inherit}
 [hidden]{display:none!important}
 #ui>*,#nav>*{position:fixed;z-index:5}
-.pill,.round,.chip,.search,.zoom,.legend,.private,.sheet,.box,.results{box-shadow:0 2px 10px rgba(0,0,0,.18)}
 
-.top{top:calc(10px + env(safe-area-inset-top));left:10px;right:10px;display:flex;gap:8px;align-items:center}
-.pill{background:#fff;border-radius:999px;padding:11px 16px;font-size:15px;color:#666;display:flex;gap:6px;align-items:center;white-space:nowrap;overflow:hidden}
-.pill:first-child{flex:1;min-width:0}
-.pill.blue{background:#1565c0;color:#fff;font-weight:700}
 .round{width:46px;height:46px;border-radius:50%;background:#fff;font-size:22px;flex:none}
-.search{top:calc(66px + env(safe-area-inset-top));left:10px;right:10px;background:#fff;border-radius:999px;display:flex;align-items:center;padding:6px 8px 6px 14px;gap:8px}
 .search input{flex:1;min-width:0;border:0;outline:0;font-size:17px;background:transparent;padding:8px 0}
 .chip{background:#e3f2fd;color:#1565c0;border-radius:10px;padding:8px 10px;font-weight:700;font-size:14px;white-space:nowrap}
-.results{top:calc(122px + env(safe-area-inset-top));left:10px;right:10px;background:#fff;border-radius:14px;max-height:45vh;overflow:auto;z-index:8!important}
 .results button{display:block;width:100%;text-align:left;background:#fff;padding:12px 14px;border-bottom:1px solid #eee}
 .results b{display:block;font-size:15px}.results small{color:#777}
 
-.legend{left:10px;bottom:calc(292px + env(safe-area-inset-bottom));width:150px;background:rgba(40,40,40,.82);color:#fff;border-radius:14px;padding:10px;font-size:13px}
 .legend select{width:100%;background:transparent;color:#fff;border:0;font-size:14px;font-weight:700;margin-bottom:4px}
 .legend select option{color:#222}
 .clock{display:flex;align-items:center;gap:6px}
@@ -30,18 +22,11 @@ button{font:inherit;border:0;cursor:pointer;color:inherit}
 .cap{color:#bbb;font-size:11px;margin:2px 0}
 .lv{display:flex;align-items:center;gap:6px;line-height:1.7}
 .dot{width:13px;height:13px;border-radius:50%;display:inline-block;flex:none}
-.dot.vip{background:conic-gradient(red,orange,yellow,lime,cyan,blue,violet,red)}
-.dot.ng{background:#111;border:3px solid #fdd835}
 body.nolegend .legend{display:none}
 
 .zoom{left:10px;bottom:calc(16px + env(safe-area-inset-bottom));background:#fff;border-radius:12px;display:flex;flex-direction:column;align-items:center;width:46px}
 .zoom button{background:transparent;width:46px;height:40px;font-size:20px}
 .zoom span{font-size:11px;font-weight:700;border-top:1px solid #eee;border-bottom:1px solid #eee;width:100%;text-align:center;padding:4px 0}
-.private{left:66px;right:118px;bottom:calc(242px + env(safe-area-inset-bottom));background:rgba(70,70,70,.9);color:#fff;border-radius:999px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;font-size:14px;max-width:230px}
-.private input{display:none}
-.private i{width:38px;height:22px;border-radius:999px;background:#bbb;position:relative;transition:.2s;flex:none}
-.private i:after{content:"";position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.2s}
-.private input:checked+i{background:#e53935}.private input:checked+i:after{left:18px}
 /* メーターと同じ並び（上から 空車・実車・支払）。いまの状態のボタンだけ濃く表示する */
 .meter{left:66px;right:118px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:300px;display:flex;flex-direction:column;gap:6px}
 .meter button{height:52px;border-radius:12px;color:#fff;font-size:23px;font-weight:800;letter-spacing:.1em;opacity:.45;border:3px solid transparent;box-shadow:0 3px 10px rgba(0,0,0,.25)}
@@ -51,11 +36,6 @@ body.nolegend .legend{display:none}
 .meter .m-pickup{background:#546e7a;height:40px;font-size:18px}
 .fab{right:12px;width:96px;height:96px;border-radius:50%;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(0,0,0,.3);user-select:none;-webkit-user-select:none;touch-action:none}
 .fab span{font-size:34px;font-weight:800;line-height:1}.fab small{font-size:11px;margin-top:4px}
-.follow{bottom:calc(124px + env(safe-area-inset-bottom));background:#9e9e9e}.follow.on{background:#1e88e5}
-.sos{bottom:calc(16px + env(safe-area-inset-bottom));background:#e53935}
-.sos.arming{transform:scale(1.12);transition:transform 1s linear}
-.sos.active{background:#7f0000}
-.tripbar{top:calc(122px + env(safe-area-inset-top));left:10px;right:10px;background:#fb8c00;color:#fff;border-radius:12px;padding:8px 12px;font-size:14px;font-weight:700;text-align:center}
 
 .sheet{position:fixed;left:0;right:0;bottom:0;z-index:20;background:#fff;border-radius:18px 18px 0 0;max-height:82vh;overflow:auto;padding:14px 14px calc(18px + env(safe-area-inset-bottom))}
 .sheet.small{z-index:9}
@@ -65,7 +45,7 @@ body.nolegend .legend{display:none}
 .btn{background:#eee;border-radius:12px;padding:12px 14px;font-weight:700;font-size:15px;flex:1;min-width:110px}
 .btn.blue{background:#1565c0;color:#fff}.btn.red{background:#e53935;color:#fff}.btn.orange{background:#f4511e;color:#fff}.btn.line{background:#fff;border:1.5px solid #888}
 .list>*{display:block;width:100%;text-align:left;background:#f6f6f6;border-radius:12px;padding:11px 12px;margin:6px 0;font-size:14px}
-.list b{display:block;font-size:15px}.list small{color:#666}
+.list b{display:block;font-size:15px}.list small{display:block;color:#666}
 .menu button{display:flex;gap:14px;align-items:center;width:100%;background:#fff;padding:15px 6px;font-size:17px;border-bottom:1px solid #eee;text-align:left}
 .menu small{display:block;color:#777;font-size:12px}
 .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0}
@@ -91,14 +71,8 @@ body.nolegend .legend{display:none}
 .tags button.on{background:#1565c0;color:#fff;border-color:#1565c0}
 .actions{display:flex;justify-content:flex-end;gap:10px;margin-top:16px}
 .actions .txt{background:transparent;color:#2e7d32;font-size:16px;padding:10px}
-.toast{position:fixed;left:50%;top:calc(180px + env(safe-area-inset-top));transform:translateX(-50%);z-index:40;background:rgba(30,30,30,.92);color:#fff;border-radius:12px;padding:10px 16px;font-size:14px;max-width:88vw;text-align:center}
 
 /* ナビ中 */
-/* ナビ中も 空車・実車・支払 と S は押せるように残す */
-body.navi #ui>:not(.meter):not(.sos):not(.tripbar){display:none}
-body.navi .meter{left:92px;bottom:calc(96px + env(safe-area-inset-bottom))}
-body.navi .sos{bottom:calc(96px + env(safe-area-inset-bottom))}
-body.navi .tripbar{top:auto;bottom:calc(318px + env(safe-area-inset-bottom));left:92px;right:118px;font-size:12px;padding:5px 8px}
 .navtop{top:calc(8px + env(safe-area-inset-top));left:8px;right:8px;background:#0d47a1;color:#fff;border-radius:16px;padding:12px 14px;display:flex;gap:14px;align-items:center;box-shadow:0 3px 12px rgba(0,0,0,.35)}
 .arrow{font-size:54px;line-height:1;font-weight:700;width:60px;text-align:center}
 .ndist{font-size:30px;font-weight:800}.ntext{font-size:16px;opacity:.95}
@@ -114,34 +88,62 @@ body.navi .tripbar{top:auto;bottom:calc(318px + env(safe-area-inset-bottom));lef
 
 .qr{background:#fff;border-radius:16px;padding:6px;margin:10px 0}.qr svg{width:100%;height:auto;display:block}
 
+
+/* ===== 上部：検索とメニュー ===== */
+.menubtn{top:calc(10px + env(safe-area-inset-top));right:10px}
+.search{top:calc(10px + env(safe-area-inset-top));left:10px;right:66px;background:#fff;border-radius:999px;display:flex;align-items:center;padding:6px 8px 6px 14px;gap:8px}
+.results{top:calc(66px + env(safe-area-inset-top));left:10px;right:10px;background:#fff;border-radius:14px;max-height:45vh;overflow:auto;z-index:8!important}
+.toast{position:fixed;left:50%;top:calc(170px + env(safe-area-inset-top));transform:translateX(-50%);z-index:40;background:rgba(30,30,30,.92);color:#fff;border-radius:12px;padding:10px 16px;font-size:14px;max-width:88vw;text-align:center}
+
+/* ===== 料金メーターの表示 ===== */
+.fare{top:calc(66px + env(safe-area-inset-top));left:10px;right:10px;background:#16181d;color:#fff;border-radius:16px;padding:8px 14px 9px;display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:10px;box-shadow:0 3px 12px rgba(0,0,0,.3);border:3px solid #16181d}
+.fhead{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+.fstate{font-size:15px;font-weight:800;border-radius:8px;padding:3px 10px;background:#e53935;letter-spacing:.1em}
+.fpick{font-size:12px;font-weight:700;border-radius:8px;padding:2px 8px;background:#546e7a}
+.famount{font-size:44px;font-weight:800;text-align:right;line-height:1.05;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.fsub{grid-column:1/-1;display:flex;gap:14px;font-size:13px;color:#cfd3da;font-variant-numeric:tabular-nums;margin-top:2px}
+.fsub #fNote{margin-left:auto;color:#9aa3b2}
+.fare.occupied .fstate{background:#1a4fd6}.fare.occupied{border-color:#1a4fd6}
+.fare.pickup .fstate{background:#546e7a}
+.fare.pay .fstate{background:#fb8c00}.fare.pay{border-color:#fb8c00}.fare.pay .famount{color:#ffd54f}.fare.pay .fsub #fNote{color:#ffd54f}
+.fare.vacant .famount{color:#8b93a1}
+
+.legend{left:10px;bottom:calc(242px + env(safe-area-inset-bottom));width:150px;background:rgba(40,40,40,.82);color:#fff;border-radius:14px;padding:10px;font-size:13px}
+.follow{bottom:calc(16px + env(safe-area-inset-bottom));background:#9e9e9e}.follow.on{background:#1e88e5}
+
+/* ナビ中も 空車・実車・支払・迎車 と料金は見えるように残す */
+body.navi #ui>:not(.meter):not(.fare){display:none}
+body.navi .meter{left:92px;bottom:calc(96px + env(safe-area-inset-bottom))}
+body.navi .fare{top:auto;bottom:calc(318px + env(safe-area-inset-bottom));left:92px;right:118px;padding:4px 10px;border-radius:12px;border-width:2px}
+body.navi .fare .famount{font-size:26px}body.navi .fare .fsub{display:none}body.navi .fare .fhead{flex-direction:row}
+
 /* ===== タブレット横向き：車載メーターの画面と同じ位置にボタンを置く =====
    右端に上から 空車・実車・支払（画面の高さいっぱいに等間隔）、下段の左から 2 番目に 迎車。
-   メニューやルートの画面は左側に出して、地図とボタンを隠さない。 */
+   料金とメニュー類は左側に出して、地図とボタンを隠さない。 */
 @media (orientation:landscape) and (min-width:900px) and (min-height:540px){
-  .top{left:12px;right:auto;width:400px;top:calc(12px + env(safe-area-inset-top))}
-  .search{top:calc(12px + env(safe-area-inset-top));left:424px;right:206px}
-  .results{top:calc(70px + env(safe-area-inset-top));left:424px;right:206px}
-  .tripbar{top:calc(70px + env(safe-area-inset-top));left:424px;right:398px}
-  .private{left:auto;right:206px;top:calc(70px + env(safe-area-inset-top));bottom:auto;width:180px;max-width:none;font-size:13px;padding:10px 12px}
+  .menubtn{top:calc(12px + env(safe-area-inset-top));right:206px}
+  .search{top:calc(12px + env(safe-area-inset-top));left:12px;right:264px}
+  .results{top:calc(70px + env(safe-area-inset-top));left:12px;right:264px}
+  .fare{top:calc(70px + env(safe-area-inset-top));left:12px;right:auto;width:400px;padding:10px 16px 11px}
+  .famount{font-size:58px}.fstate{font-size:18px}.fsub{font-size:14px}
   .meter{left:auto;right:12px;top:calc(12px + env(safe-area-inset-top));bottom:calc(12px + env(safe-area-inset-bottom));width:180px;max-width:none;justify-content:space-between;gap:0}
   .meter button{height:min(120px,24vh);font-size:38px;border-radius:14px}
   .meter .m-pickup{position:fixed;left:26%;width:18%;bottom:calc(12px + env(safe-area-inset-bottom));height:60px;font-size:26px}
-  .sos{right:206px;bottom:calc(12px + env(safe-area-inset-bottom));width:96px;height:96px}
-  .follow{right:312px;bottom:calc(12px + env(safe-area-inset-bottom));width:70px;height:70px}
-  .follow span{font-size:24px}.follow small{font-size:10px;margin-top:2px}
+  .follow{right:206px;bottom:calc(12px + env(safe-area-inset-bottom));width:80px;height:80px}
+  .follow span{font-size:26px}.follow small{font-size:10px;margin-top:2px}
   .zoom{left:12px;bottom:calc(12px + env(safe-area-inset-bottom))}
   .legend{left:66px;bottom:calc(12px + env(safe-area-inset-bottom));width:158px}
-  .sheet{left:12px;right:auto;top:calc(70px + env(safe-area-inset-top));bottom:12px;width:440px;max-width:none;max-height:none;border-radius:18px}
-  .sheet.small{top:auto;max-height:calc(100% - 90px)}
+  .sheet{left:12px;right:auto;top:calc(200px + env(safe-area-inset-top));bottom:12px;width:440px;max-width:none;max-height:none;border-radius:18px}
+  .sheet.small{top:auto;max-height:calc(100% - 212px)}
   .toast{top:calc(124px + env(safe-area-inset-top))}
-  /* ナビ中：案内は左上にまとめ、ボタンの位置は変えない */
+  /* ナビ中：案内と料金は左上にまとめ、ボタンの位置は変えない */
   body.navi .meter{left:auto;right:12px;bottom:calc(12px + env(safe-area-inset-bottom))}
-  body.navi .sos{bottom:calc(12px + env(safe-area-inset-bottom))}
-  body.navi .tripbar{top:calc(12px + env(safe-area-inset-top));bottom:auto;left:566px;right:270px;font-size:13px;padding:6px 8px}
   .navtop{left:12px;right:auto;width:440px;top:calc(12px + env(safe-area-inset-top))}
   .arrow{font-size:64px;width:72px}.ndist{font-size:36px}.ntext{font-size:18px}
   .navnext{left:12px;top:calc(118px + env(safe-area-inset-top))}
   .navbottom{left:12px;right:auto;width:440px;top:calc(160px + env(safe-area-inset-top));bottom:auto;border-radius:16px;padding:10px 14px}
+  body.navi .fare{top:calc(246px + env(safe-area-inset-top));bottom:auto;left:12px;right:auto;width:440px;padding:6px 14px;border-width:3px}
+  body.navi .fare .famount{font-size:40px}
   .speed{left:464px;top:calc(12px + env(safe-area-inset-top));bottom:auto;width:84px;height:84px}.speed b{font-size:30px}
   .navside{right:206px;top:calc(12px + env(safe-area-inset-top))}
 }

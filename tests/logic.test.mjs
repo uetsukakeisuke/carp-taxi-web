@@ -62,3 +62,55 @@ console.log('logic: all tests passed');
   assert.deepEqual(L.pickStops(near,{lat:34.699,lng:135.5}).map(s=>s.score),[5,3,2]);
 }
 console.log('logic: cloud demand tests passed');
+// ---- 料金メーター ----
+{
+  const perDeg = L.haversine({ lat: 34.70, lng: 135.50 }, { lat: 34.70, lng: 136.50 });
+  const at = (m) => ({ lat: 34.70, lng: 135.50 + m / perDeg });   // 緯度 34.7° で東へ m メートル
+  // 時速 36km（10m/秒）で d メートル走る
+  const drive = (f, meters, t0 = 0, x0 = 0) => { for (let s = 1; s <= meters / 10; s++) L.fareFix(f, { ...at(x0 + s * 10), t: t0 + s * 1000, spd: 10, acc: 5 }); return f; };
+  const start = (x = 0, t = 0) => { const f = L.newFare(); f.started = true; f.lastT = t; f.lastPos = at(x); return f; };
+  assert.equal(L.fareMeter(L.newFare()), 0);                                 // 実車前は 0 円
+  assert.equal(L.fareMeter(start()), 600);                                   // 実車にした時点で初乗り 600 円
+  assert.equal(L.fareMeter(drive(start(), 1190)), 600);                      // 1.2km までは 600 円
+  let f = drive(start(), 1210); assert.equal(L.fareMeter(f), 700);           // 1.2km を超えたら 700 円
+  f = drive(start(), 1200 + 230); assert.equal(L.fareMeter(f), 700);         // 次の 231m までは 700 円のまま
+  f = drive(start(), 1200 + 240); assert.equal(L.fareMeter(f), 800);         // 231m を超えたら 800 円
+  f = drive(start(), 5000); assert.equal(L.fareMeter(f), 600 + Math.ceil(3800 / 231) * 100); assert.equal(L.fareMeter(f), 2300);   // 5km で 2,300 円
+  assert.ok(Math.abs(f.dist - 5000) < 30, f.dist);
+  // 時間距離併用：停車中（測位が来ない）は 1 秒ごとの時計で 85 秒 ＝ 231m ぶん進む
+  f = drive(start(), 1200); assert.equal(L.fareMeter(f), 600);
+  let t = 120000; for (let s = 1; s <= 84; s++) L.fareTick(f, t + s * 1000);
+  assert.equal(L.fareMeter(f), 700);                                         // 初乗り距離ちょうどから少しでも進むと 700 円
+  for (let s = 85; s <= 87; s++) L.fareTick(f, t + s * 1000);
+  assert.equal(L.fareMeter(f), 800);                                         // 85 秒を超えたら 800 円（時計は 3 秒きざみで反映するので 87 秒の時点）
+  for (let s = 88; s <= 171; s++) L.fareTick(f, t + s * 1000);
+  assert.equal(L.fareMeter(f), 900);                                         // さらに 85 秒で 900 円
+  // 低速走行（時速 7.2km＝2m/秒）は距離ではなく時間で加算する
+  f = drive(start(), 1200); t = 120000;
+  for (let s = 1; s <= 170; s++) L.fareFix(f, { ...at(1200 + s * 2), t: t + s * 1000, spd: 2, acc: 5 });
+  assert.equal(L.fareMeter(f), 600 + Math.ceil(170 / 85 * 231 / 231) * 100); assert.equal(L.fareMeter(f), 800);   // 170 秒＝2 回ぶん（走った 340m では数えない）
+  // 停車中の GPS のブレ（速度 0、±3m）は距離に数えない
+  f = start(); for (let s = 1; s <= 60; s++) L.fareFix(f, { ...at(s % 2 ? 3 : -3), t: s * 1000, spd: 0, acc: 5 });
+  assert.equal(f.dist, 0); assert.equal(L.fareMeter(f), 600);
+  // 速度が取れない端末（パソコンなど）：小さなブレは停車、はっきり動けば 距離 ÷ 時間 で判定
+  f = start(); for (let s = 1; s <= 60; s++) L.fareFix(f, { ...at(s % 2 ? 3 : -3), t: s * 1000, spd: null, acc: 5 });
+  assert.equal(f.dist, 0);
+  f = start(); for (let s = 1; s <= 130; s++) L.fareFix(f, { ...at(s * 10), t: s * 1000, spd: null, acc: 5 });
+  assert.equal(L.fareMeter(f), 700);
+  // 画面を消していた 5 分間に 3km 進んでいた → 平均時速 36km なので距離で加算（時計は 15 秒を超える空白を足さない）
+  f = start(); L.fareTick(f, 300000); assert.equal(f.eff, 0);
+  L.fareFix(f, { ...at(3000), t: 300000, spd: 10, acc: 5 }); assert.equal(L.fareMeter(f), 600 + Math.ceil(1800 / 231) * 100);
+  // 画面を消していた 5 分間、動いていなかった → 時間で加算（300 秒 ≒ 815m ぶん）
+  f = start(); L.fareFix(f, { ...at(2), t: 300000, spd: 0, acc: 5 }); assert.equal(L.fareMeter(f), 600); assert.ok(Math.abs(f.eff - 300 * 231 / 85) < 1);
+  // GPS が一瞬で 2km 先へ飛んでも距離に数えない（その後の走行は普通に数える）
+  f = drive(start(), 500); L.fareFix(f, { ...at(2500), t: 51000, spd: 10, acc: 5 }); assert.ok(Math.abs(f.eff - 500) < 2, f.eff);
+  drive(f, 100, 51000, 2500); assert.ok(Math.abs(f.eff - 600) < 2, f.eff);
+  // 精度の悪い測位は無視
+  f = start(); L.fareFix(f, { ...at(5000), t: 2000, spd: 30, acc: 300 }); assert.equal(f.eff, 0);
+  // 迎車料金は 1 回だけ。実車前でも表示される
+  f = L.newFare(); f.pickup = true; assert.equal(L.fareTotal(f), 400);
+  f = drive(start(), 1210); f.pickup = true; assert.equal(L.fareTotal(f), 1100);
+  assert.equal(L.yen(12300), '¥12,300');
+  assert.ok(Math.abs(L.fareToNext(start()) - 1200) < 1e-9); assert.ok(Math.abs(L.fareToNext(drive(start(), 1300)) - 131) < 3);
+}
+console.log('logic: fare tests passed');

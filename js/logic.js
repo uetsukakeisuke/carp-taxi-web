@@ -219,3 +219,57 @@ export function csvToRecords(text) {
   }
   return out;
 }
+
+// ---- 料金メーター ----
+// 運賃の設定。料金改定や地域ごとの違いは、この値を差し替えれば対応できる。
+export const FARE = {
+  base: 600,        // 初乗り運賃（円）
+  baseDist: 1200,   // 初乗り距離（m）
+  unit: 100,        // 加算額（円）
+  unitDist: 231,    // 加算距離（m）
+  slowKmh: 10,      // この速度以下は時間で加算（時間距離併用制）
+  slowSec: 85,      // 低速時に加算額 1 回ぶんとなる時間（秒）＝1分25秒
+  pickup: 400,      // 迎車料金（円）
+};
+export const newFare = () => ({ eff: 0, dist: 0, slowSec: 0, runSec: 0, pickup: false, started: false, lastT: null, lastPos: null });
+
+// 車載メーターと同じ考え方で、低速・停車中の時間を距離に換算して 1 つの「換算距離」に積む。
+// 速度が slowKmh を超えていれば実際の距離を、以下なら 時間 × (加算距離 ÷ slowSec) を足す。
+function addSlow(f, dt, c) { f.eff += dt * c.unitDist / c.slowSec; f.slowSec += dt; f.runSec += dt; }
+
+// 測位があったとき：前回からの距離と時間を料金に反映する。
+export function fareFix(f, p, c = FARE) {
+  if (!f.started || f.lastT == null) return f;
+  if (p.acc != null && p.acc > 50) return f;                    // 精度の悪い測位は使わない（時間は fareTick が進める）
+  const dt = (p.t - f.lastT) / 1000;
+  if (dt <= 0) return f;
+  const d = f.lastPos ? haversine(f.lastPos, p) : 0;
+  // GPS が一瞬だけ遠くへ飛ぶことがある。時速 216km（60m/秒）を超える移動は測位の誤りとして距離に数えない。
+  if (d / Math.max(dt, 1) > 60) { f.lastPos = { lat: p.lat, lng: p.lng }; f.lastT = p.t; f.runSec += dt; return f; }
+  // 端末が出す速度（GPS のドップラー速度）が最も確か。無いときや測位の間隔が空いたときは 距離 ÷ 時間。
+  // 速度が取れない端末では、8m 未満の動きは GPS のブレとして停車扱いにする。
+  const hasSpd = Number.isFinite(p.spd) && p.spd >= 0 && dt <= 5;
+  const spd = hasSpd ? p.spd : (d < 8 ? 0 : d / Math.max(dt, 1));
+  if (spd * 3.6 > c.slowKmh) { f.eff += d; f.dist += d; f.runSec += dt; }
+  else { addSlow(f, dt, c); if (spd > 1 && d < dt * 4) f.dist += d; }
+  f.lastPos = { lat: p.lat, lng: p.lng }; f.lastT = p.t;
+  return f;
+}
+// 1 秒ごとの時計：測位が 3 秒以上来ていなければ停車中とみなして時間で加算する。
+// 15 秒を超える空白（画面を消していた等）はここでは足さず、次の測位で平均速度から判断する。
+export function fareTick(f, now, c = FARE) {
+  if (!f.started || f.lastT == null) return f;
+  const dt = (now - f.lastT) / 1000;
+  if (dt >= 3 && dt <= 15) { addSlow(f, dt, c); f.lastT = now; }
+  return f;
+}
+// 運賃：初乗り距離までは初乗り運賃。超えたら 加算距離「まで」ごとに加算額（超えた時点で 1 回目が加算される）。
+export function fareMeter(f, c = FARE) {
+  if (!f.started) return 0;
+  const over = f.eff - c.baseDist - 0.01;   // 計算誤差でちょうど境目のときに 1 回多く数えないよう 1cm の余裕を持たせる
+  return c.base + (over > 0 ? Math.ceil(over / c.unitDist) * c.unit : 0);
+}
+export const fareTotal = (f, c = FARE) => fareMeter(f, c) + (f.pickup ? c.pickup : 0);
+// 次の加算までの残り（m 換算）
+export const fareToNext = (f, c = FARE) => f.eff <= c.baseDist ? c.baseDist - f.eff : c.unitDist - ((f.eff - c.baseDist) % c.unitDist);
+export const yen = n => '¥' + Math.round(n).toLocaleString('ja-JP');

@@ -1,178 +1,142 @@
-import json, sys, threading, http.server, functools, time
+# タクシーシミュレーター：地図を模擬して、ブラウザで主要な操作を通すテスト（Playwright と Chrome が必要）
+import json, sys, os, threading, http.server, functools, time
 from playwright.sync_api import sync_playwright
-import os
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-srv=http.server.ThreadingHTTPServer(('127.0.0.1',8765), functools.partial(http.server.SimpleHTTPRequestHandler, directory=ROOT))
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PORT = 8765
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), functools.partial(http.server.SimpleHTTPRequestHandler, directory=ROOT))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-def enc(pts):
-    out=''; pl=pg=0
-    for la,ln in pts:
-        for v,p in ((round(la*1e5),pl),(round(ln*1e5),pg)):
-            d=v-p; d=~(d<<1) if d<0 else d<<1
-            while d>=0x20: out+=chr((0x20|(d&0x1f))+63); d>>=5
-            out+=chr(d+63)
-        pl,pg=round(la*1e5),round(ln*1e5)
+URL = f'http://127.0.0.1:{PORT}/'
+
+
+def enc(pts):  # Google のポリライン形式
+    out = ''; pl = pg = 0
+    for la, ln in pts:
+        for v, p in ((round(la * 1e5), pl), (round(ln * 1e5), pg)):
+            d = v - p; d = ~(d << 1) if d < 0 else d << 1
+            while d >= 0x20: out += chr((0x20 | (d & 0x1f)) + 63); d >>= 5
+            out += chr(d + 63)
+        pl, pg = round(la * 1e5), round(ln * 1e5)
     return out
-# 東へ約1km → 北へ約1km の経路（左折1回）
-path=[(34.6975,135.4868+i*0.0011) for i in range(11)]+[(34.6975+i*0.0009,135.4978) for i in range(1,11)]
-routes={"routes":[{"duration":"600s","distanceMeters":2000,"description":"国道2号","polyline":{"encodedPolyline":enc(path)},
- "legs":[{"steps":[{"distanceMeters":1000,"navigationInstruction":{"maneuver":"DEPART","instructions":"東に進む"}},
-                   {"distanceMeters":1000,"navigationInstruction":{"maneuver":"TURN_LEFT","instructions":"左折して なにわ筋 に入る"}}]}]}]}
-errors=[]
-DB='https://taxi-location-sharing-default-rtdb.asia-southeast1.firebasedatabase.app'
-now=lambda: int(time.time()*1000)
-stamp=time.strftime('%Y%m%d%H')
-store={'taxi_locations':{'taxi_01':{'carNumber':'なにわ 530 う 226','isAvailable':True,'latitude':34.7040,'longitude':135.4930,'timestamp':now(),'userType':'driver'},
-                         'old_car':{'isAvailable':True,'latitude':34.70,'longitude':135.49,'timestamp':now()-3600_000,'userType':'driver'}},
-       'sos_alerts':{'taxi_07':{'carNumber':'なにわ 500 あ 1','latitude':34.7000,'longitude':135.4900,'timestamp':now(),'active':True}}}
-grid={'34703_135492':{stamp:9},'34704_135492':{stamp:7},'34709_135501':{stamp:5},'34690_135480':{stamp:2},'37367_-122112':{stamp:50}}
-writes=[]
-def db(route):
-    from urllib.parse import urlparse, unquote
-    rq=route.request; path=unquote(urlparse(rq.url).path).strip('/').removesuffix('.json').split('/')
-    if rq.method=='GET':
-        if path[0]=='explore_nav_data': body=grid
-        else:
-            body=store
-            for k in path: body=(body or {}).get(k) if isinstance(body,dict) else None
-        return route.fulfill(status=200, content_type='application/json', body=json.dumps(body))
-    writes.append((rq.method,'/'.join(path), json.loads(rq.post_data) if rq.post_data else None))
-    if rq.method=='PUT': store.setdefault(path[0],{})[path[1]]=json.loads(rq.post_data)
-    if rq.method=='DELETE': store.get(path[0],{}).pop(path[1],None)
-    route.fulfill(status=200, content_type='application/json', body=rq.post_data or 'null')
+
+
+START = (34.6975, 135.4868)
+PER_DEG = 91522.0                                   # 緯度 34.7° での経度 1° ぶんの距離（m）
+east = lambda m: {'lat': START[0], 'lng': START[1] + m / PER_DEG}
+path = [(34.6975, 135.4868 + i * 0.0011) for i in range(11)] + [(34.6975 + i * 0.0009, 135.4978) for i in range(1, 11)]
+routes = {"routes": [{"duration": "600s", "distanceMeters": 2000, "description": "国道2号", "polyline": {"encodedPolyline": enc(path)},
+          "legs": [{"steps": [{"distanceMeters": 1000, "navigationInstruction": {"maneuver": "DEPART", "instructions": "東に進む"}},
+                              {"distanceMeters": 1000, "navigationInstruction": {"maneuver": "TURN_LEFT", "instructions": "左折して なにわ筋 に入る"}}]}]}]}
+errors, requests = [], []
+
 with sync_playwright() as p:
-    b=p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
-    ctx=b.new_context(viewport={'width':390,'height':844}, geolocation={'latitude':34.6975,'longitude':135.4868,'accuracy':8}, permissions=['geolocation','camera','microphone'], locale='ja-JP')
-    pg=ctx.new_page()
-    pg.on('pageerror', lambda e: errors.append('pageerror: '+str(e)))
-    pg.on('console', lambda m: errors.append('console: '+m.text) if m.type=='error' and 'navigator.vibrate' not in m.text else None)
+    b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+    ctx = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    pg = ctx.new_page()
+    pg.on('pageerror', lambda e: errors.append('pageerror: ' + str(e)))
+    pg.on('console', lambda m: errors.append('console: ' + m.text) if m.type == 'error' else None)
+    pg.on('request', lambda r: requests.append(r.url))
+    st = lambda: pg.evaluate('({meter: __app.state.meter, total: __app.state.total, eff: __app.state.fare.eff, dist: __app.state.fare.dist, slow: __app.state.fare.slowSec, pickup: __app.state.fare.pickup, trip: !!__app.state.trip})')
+    panel = lambda: [pg.inner_text(s) for s in ('#fState', '#fAmount')] + [pg.locator('#fPick').is_visible()]
+    press = lambda m: pg.click(f'#meter [data-m={m}]')
+
+    def drive(meters, x0=0):  # 時速 36km（10m/秒）で東へ走る。時刻は 1 秒ずつ先へ進める
+        pg.evaluate('''([x0, meters, per, lat, lng]) => { const t0 = Math.max(Date.now(), __app.state.fare.lastT || 0);
+            for (let s = 1; s <= meters / 10; s++) __app.onPos({ lat, lng: lng + (x0 + s * 10) / per, acc: 5, spd: 10, hdg: 90, t: t0 + s * 1000 }); }''', [x0, meters, PER_DEG, START[0], START[1]])
+        return x0 + meters
+
     # 1) キー未設定 → 初期設定画面
-    pg.goto('http://127.0.0.1:8765/'); pg.wait_for_selector('#sKey'); print('setup dialog OK')
-    pg.screenshot(path='/tmp/shot_setup.png')
-    # 2) 地図スタブで起動
-    pg.add_init_script(path=os.path.join(ROOT,'tests','stub.js'))
+    pg.goto(URL); pg.wait_for_selector('#sKey'); print('setup dialog OK')
+    # 2) 地図スタブで起動。削除した機能の部品が無いこと
+    pg.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
     pg.route('https://routes.googleapis.com/**', lambda r: r.fulfill(status=200, content_type='application/json', body=json.dumps(routes)))
-    ctx.route(DB+'/**', db)
-    pg.goto('http://127.0.0.1:8765/'); pg.wait_for_function('window.__map && window.__app.state.me')
-    print('boot OK, me =', pg.evaluate('JSON.stringify([__app.state.me.lat, __app.state.me.acc])'))
-    # 3) 乗車 → 走行 → 降車
-    pg.click('#meter [data-m=pay]'); pg.wait_for_timeout(200); assert pg.evaluate('__app.state.meter')=='vacant' and not pg.evaluate('!!__app.state.trip')   # 空車中の「支払」は無効
-    pg.click('#meter [data-m=occupied]'); pg.wait_for_function('!!window.__app.state.trip')
-    assert 'on' in pg.get_attribute('#meter [data-m=occupied]','class') and 'on' not in pg.get_attribute('#meter [data-m=vacant]','class')
-    t0=int(time.time()*1000)
-    for i,(la,ln) in enumerate(path[1:]):
-        pg.evaluate('p=>__app.onPos(p)', {'lat':la,'lng':ln,'acc':8,'spd':10,'hdg':90 if i<10 else 0,'t':t0+i*3000})
-    npts=pg.evaluate('__app.state.trip.pts.length'); print('trip points', npts); assert npts>=20
-    pg.reload(); pg.wait_for_function('!!window.__app.state.trip'); print('trip survives reload OK')   # 実車中の再読み込み
-    ctx.set_geolocation({'latitude':path[-1][0],'longitude':path[-1][1],'accuracy':6})
-    pg.wait_for_function('window.__app.state.me && Math.abs(__app.state.me.lat-%f)<1e-6' % path[-1][0])
-    pg.click('#meter [data-m=pay]'); pg.wait_for_function("!window.__app.state.trip && __app.state.meter==='pay'"); pg.wait_for_timeout(300)
-    pg.screenshot(path='/tmp/shot_meter.png')
-    pg.reload(); pg.wait_for_function("window.__map && __app.state.meter==='pay'")   # 支払の状態は再読み込みしても残る
-    pg.click('#meter [data-m=vacant]'); pg.wait_for_function("__app.state.meter==='vacant'")
-    pg.click('#btnMenu'); pg.click('#sheet [data-a=trips]'); pg.click('#sheet [data-a=open]'); pg.wait_for_selector('#sheet .list')
-    txt=pg.inner_text('#sheet'); print('trip sheet:', ' / '.join(txt.split('\n')[:6])); assert '左折' in txt and '乗車' in txt and '降車' in txt
-    pg.screenshot(path='/tmp/shot_trip.png'); pg.click('#sheet [data-a=x]')
-    # 4) 地図タップ → ピン → 配車記録（上客）
+    pg.goto(URL); pg.wait_for_function('window.__map && window.__app.state.me')
+    for sel in ('#btnS', '#btnPlate', '.private', '#chkPrivate', '.dot.vip', '.dot.ng', '#btnExplore'):
+        assert pg.locator(sel).count() == 0, sel
+    assert panel() == ['空車', '¥0', False], panel(); print('boot OK', panel())
+
+    # 3) 迎車 → 実車 → 走行 → 支払 → 実車（再開）→ 空車   ＝アプリ配車
+    press('pay'); pg.wait_for_timeout(150); assert st()['meter'] == 'vacant'                       # 空車中の支払は無効
+    press('pickup'); pg.wait_for_function("__app.state.meter==='pickup'"); assert panel() == ['迎車', '¥400', True], panel()
+    press('pickup'); pg.wait_for_timeout(150); assert st()['total'] == 400                        # 迎車料金は重ねて加算しない
+    press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'"); assert panel() == ['実車', '¥1,000', True], panel()
+    x = drive(1190); assert st()['total'] == 1000, st()                                           # 1.2km までは初乗り
+    x = drive(30, x); assert st()['total'] == 1100, st()                                          # 1.2km を超えたら +100
+    x = drive(231, x); assert st()['total'] == 1200, st()                                         # 231m ごとに +100
+    assert pg.inner_text('#fAmount') == '¥1,200' and pg.inner_text('#fDist') in ('1.4km', '1.5km'), (pg.inner_text('#fAmount'), pg.inner_text('#fDist'))
+    press('pay'); pg.wait_for_function("__app.state.meter==='pay'"); assert panel() == ['合計', '¥1,200', True] and '迎車 ¥400' in pg.inner_text('#fNote'), (panel(), pg.inner_text('#fNote'))
+    pg.screenshot(path='/tmp/sim_pay.png')
+    pg.wait_for_timeout(3500); assert st()['total'] == 1200                                       # 支払中は時間がたっても加算しない
+    press('pickup'); pg.wait_for_timeout(150); assert st()['meter'] == 'pay' and st()['total'] == 1200   # 支払後の迎車は何も起こらない
+    pg.reload(); pg.wait_for_function("window.__map && __app.state.meter==='pay'"); assert st()['total'] == 1200 and st()['trip']   # 再読み込みしても残る
+    press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'"); assert st()['total'] == 1200   # 止めた料金から再開
+    x = drive(462, x); assert st()['total'] == 1400, st()
+    press('pickup'); pg.wait_for_timeout(150); assert st()['total'] == 1400 and st()['meter'] == 'occupied'   # 実車中の迎車も二重加算しない
+    press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'"); assert panel() == ['空車', '¥0', False] and not st()['trip'] and not st()['pickup'], panel()
+    print('app-dispatch ride OK')
+
+    # 4) 実車 → 迎車（順番が逆でも可）
+    press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'"); assert st()['total'] == 600
+    press('pickup'); pg.wait_for_function('__app.state.fare.pickup'); assert st()['meter'] == 'occupied' and st()['total'] == 1000
+    press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'")
+    # 5) 実車 → 支払 → 空車   ＝手上げ。停車中は時間で加算される
+    press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'")
+    pg.wait_for_timeout(4500); s = st(); assert 3 <= s['slow'] <= 6 and s['dist'] == 0 and s['total'] == 600, s; print('slow time accrues:', round(s['slow'], 1), 's')
+    drive(500); pg.reload(); pg.wait_for_function("window.__map && __app.state.meter==='occupied'"); assert st()['total'] == 600 and st()['trip']   # 実車中の再読み込み
+    press('pay'); pg.wait_for_function("__app.state.meter==='pay'"); press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'"); pg.wait_for_timeout(300)
+    # 6) 乗車記録：料金と乗車区分が残る
+    pg.click('#btnMenu'); pg.click('#sheet [data-a=trips]'); pg.wait_for_selector('#sheet [data-a=open]'); lst = pg.inner_text('#sheet .list'); print('trips:', ' / '.join(l for l in lst.split('\n') if '¥' in l))
+    assert lst.count('¥') == 3 and '¥1,400' in lst and '¥1,000' in lst and '¥600' in lst, lst
+    pg.locator('#sheet [data-a=open]').last.click(); pg.wait_for_selector('#sheet .list'); d = pg.inner_text('#sheet'); assert '¥1,400' in d and 'アプリ配車' in d and '迎車 ¥400' in d, d
+    pg.click('#sheet [data-a=x]'); pg.click('#btnMenu'); pg.click('#sheet [data-a=trips]'); pg.locator('#sheet [data-a=open]').first.click(); pg.wait_for_selector('#sheet .list'); assert '手上げ' in pg.inner_text('#sheet')
+    pg.screenshot(path='/tmp/sim_trip.png'); pg.click('#sheet [data-a=x]')
+
+    # 7) 配車記録：上客・危険客の項目は無い
     pg.evaluate('window.__map.h.click({latLng:new google.maps.LatLng(34.7025,135.4959)})'); pg.wait_for_selector('#pinBar:not([hidden])')
-    pg.click('#pinBar [data-a=rec]'); pg.click('#dialogBox [data-v=vip]'); pg.click('#dialogBox [data-v="遠距離"]'); pg.screenshot(path='/tmp/shot_record.png'); pg.click('#dialogBox [data-a=ok]')
-    r=pg.evaluate('JSON.stringify(__app.state.records)'); rec=json.loads(r); assert len(rec)==1 and rec[0]['type']=='vip' and rec[0]['reasons']==['遠距離'] and '福島' in rec[0]['address'], r
-    print('record OK:', rec[0]['address'], rec[0]['time'])
-    # 5) 検索 → ルート → ナビ
-    ctx.set_geolocation({'latitude':path[0][0],'longitude':path[0][1],'accuracy':8}); pg.wait_for_function('Math.abs(__app.state.me.lng-%f)<1e-6' % path[0][1])
-    pg.fill('#q','大阪駅'); pg.press('#q','Enter'); pg.wait_for_selector('#results [data-i]'); pg.click('#results [data-i="0"]')
-    pg.wait_for_selector('#pinBar:not([hidden])'); pg.click('#pinBar [data-a=nav]'); pg.wait_for_selector('#sheet [data-a=go]')
-    print('route sheet:', pg.inner_text('#sheet .alt').replace('\n',' | ')); pg.screenshot(path='/tmp/shot_route.png')
-    pg.click('#sheet [data-a=go]'); pg.wait_for_function('!!window.__app.state.nav')
-    pg.evaluate('p=>__app.onPos(p)', {'lat':34.6975,'lng':135.4868+0.0011*8,'acc':8,'spd':11,'hdg':90,'t':t0})   # 曲がり角の約220m手前
-    nt=[pg.inner_text(s) for s in ('#navArrow','#navDist','#navText','#navRemD','#navSpeed b')]; print('nav banner:', nt)
-    assert nt[0]=='↰' and nt[2].startswith('左折') and nt[4]=='40', nt
-    pg.screenshot(path='/tmp/shot_nav.png')
-    pg.evaluate('p=>__app.onPos(p)', {'lat':path[-1][0]-0.0001,'lng':path[-1][1],'acc':8,'spd':3,'hdg':0,'t':t0})    # 目的地の約11m手前
-    pg.wait_for_function('!window.__app.state.nav'); print('arrival OK')
-    # 6) 車両コード未設定のあいだは位置を送らない → 設定すると旧アプリと同じ形式で送る
-    pg.wait_for_timeout(600); assert not [w for w in writes if w[1].startswith('taxi_locations')], writes
-    pg.click('#btnMenu'); pg.click('#sheet [data-a=code]'); pg.fill('#tVal','taxi_01'); pg.click('#dialogBox [data-a=ok]'); pg.wait_for_timeout(500)
-    assert pg.evaluate('__app.cfg.code')=='', '使用中のコードを上書きしてはいけない'; print('code collision blocked OK')
-    pg.fill('#tVal','taxi_99'); pg.click('#dialogBox [data-a=ok]'); pg.wait_for_function("__app.cfg.code==='taxi_99'"); pg.wait_for_timeout(500)
-    w=[x for x in writes if x[1]=='taxi_locations/taxi_99'][-1]; print('position write:', w[0], sorted(w[2].keys()))
-    assert w[0]=='PUT' and set(w[2])=={'carNumber','heading','isAvailable','latitude','longitude','status','timestamp','userType'} and w[2]['isAvailable'] is True and w[2]['userType']=='driver', w
-    # 迎車：空車ではない状態として共有される。実車中は押せない
-    pg.click('#meter [data-m=pickup]'); pg.wait_for_function("__app.state.meter==='pickup'"); pg.wait_for_timeout(400)
-    w=[x for x in writes if x[1]=='taxi_locations/taxi_99'][-1][2]; assert w['isAvailable'] is False and w['status']=='pickup', w
-    pg.click('#meter [data-m=occupied]'); pg.wait_for_function('!!window.__app.state.trip'); pg.click('#meter [data-m=pickup]'); pg.wait_for_timeout(300)
-    assert pg.evaluate('__app.state.meter')=='occupied'; pg.click('#meter [data-m=vacant]'); pg.wait_for_function("__app.state.meter==='vacant'"); print('pickup OK')
-    # 7) 近隣車両・SOS 通知・GPS 需要データを使った探索ナビ
-    pg.reload(); pg.wait_for_function('window.__map && window.__app.state.me'); pg.wait_for_timeout(800)
-    titles=pg.evaluate("__ov.filter(o=>o.map&&o.o.title).map(o=>o.o.title)"); print('markers:', titles)
-    assert any('なにわ 530 う 226' in t and '空車' in t for t in titles) and any(t.startswith('SOS') for t in titles) and not any('old_car' in t for t in titles), titles
-    pg.click('#btnExplore'); pg.wait_for_selector('#sheet .routebox'); ex=pg.inner_text('#sheet'); print('explore:', ex.replace('\n',' | ')[:230])
-    assert '1台' in ex and '📡' in ex and '5箇所' in ex, ex
-    pg.screenshot(path='/tmp/shot_explore.png'); pg.click('#sheet [data-a=x]')
-    # 8) お客様用 QR と位置の非公開
-    pg.click('#btnMenu'); pg.click('#sheet [data-a=qr]'); pg.wait_for_selector('#dialogBox .qr svg'); qr=pg.inner_text('#dialogBox .addr'); print('qr url:', qr)
-    assert qr=='http://127.0.0.1:8765/view.html?c=taxi_99', qr
-    pg.screenshot(path='/tmp/shot_qr.png'); pg.click('#dialogBox [data-a=close]')
-    pg.click('label.private'); pg.wait_for_timeout(400); assert ('DELETE','taxi_locations/taxi_99',None) in writes; n=len(writes)
-    pg.evaluate('p=>__app.onPos(p)', {'lat':34.6990,'lng':135.4900,'acc':8,'spd':5,'hdg':0,'t':0}); pg.wait_for_timeout(400)
-    assert not [x for x in writes[n:] if x[1].startswith('taxi_locations')], '非公開中は送らない'; print('private OK')
-    pg.click('label.private'); pg.wait_for_timeout(400)
-    # 9) S 長押し → 録画・周囲へ通知 → 解除 → 一覧
-    box=pg.locator('#btnS').bounding_box(); pg.mouse.move(box['x']+40,box['y']+40); pg.mouse.down(); pg.wait_for_function('!!window.__app.state.sos',timeout=4000); pg.mouse.up(); pg.wait_for_timeout(300)
-    a=[x for x in writes if x[1]=='sos_alerts/taxi_99']; assert a and a[-1][0]=='PUT' and a[-1][2]['active'] is True, a
-    pg.wait_for_timeout(3500); pg.mouse.down(); pg.wait_for_function('!window.__app.state.sos',timeout=4000); pg.mouse.up(); pg.wait_for_timeout(800)
-    assert [x for x in writes if x[1]=='sos_alerts/taxi_99'][-1][0]=='DELETE'; print('sos alert OK')
-    pg.click('#btnMenu'); pg.screenshot(path='/tmp/shot_menu.png'); pg.click('#sheet [data-a=sos]'); pg.wait_for_selector('#sheet .list'); print('sos list:', pg.inner_text('#sheet .list').split('\n')[1])
-    pg.click('#sheet [data-a=x]')
-    # 10) メニューの残り
-    for a in ('stats','ic','legend','traffic','set'):
-        pg.click('#btnMenu'); pg.click(f'#sheet [data-a={a}]'); pg.wait_for_timeout(150)
-        if a=='stats': pg.click('#sheet [data-a=x]')
-        if a=='set': pg.click('#dialogBox [data-a=close]')
-    pg.click('#btnMenu'); pg.click('#sheet [data-a=legend]'); pg.wait_for_timeout(200); pg.screenshot(path='/tmp/shot_main.png')
-    # 設定リンク：キー・車両コード・ナンバーが保存され、URL からは消える
-    s2=b.new_context(viewport={'width':390,'height':844}, geolocation={'latitude':34.6975,'longitude':135.4868,'accuracy':8}, permissions=['geolocation'], locale='ja-JP')
-    s2.route(DB+'/**', db); l=s2.new_page(); l.add_init_script(path=os.path.join(ROOT,'tests','stub.js'))
-    l.goto('http://127.0.0.1:8765/?key=TESTKEY&code=taxi_55&plate=%E3%81%AA%E3%81%AB%E3%82%8F%20530'); l.wait_for_function('window.__map && window.__app.state.me')
-    got=l.evaluate('[__app.cfg.key, __app.cfg.code, __app.cfg.plate, location.search, document.querySelector("#plateText").textContent]'); print('setup link:', got)
-    assert got==['TESTKEY','taxi_55','なにわ 530','','なにわ 530'], got; s2.close()
-    # タブレット横向き：車載メーターと同じ位置（右端に上から 空車・実車・支払、下段の左から 2 番目に 迎車）
-    box=lambda sel: pg.locator(sel).bounding_box()
+    pg.click('#pinBar [data-a=rec]'); pg.wait_for_selector('#rTime'); assert pg.locator('#dialogBox [data-v]').count() == 0 and pg.locator('#rAge').count() == 0
+    pg.click('#dialogBox [data-a=ok]'); rec = json.loads(pg.evaluate('JSON.stringify(__app.state.records)')); assert len(rec) == 1 and set(rec[0]) == {'id', 'time', 'lat', 'lng', 'address', 'memo', 'type', 'createdAt', 'dow'}, rec
+    # 8) 検索 → ルート → ナビ（ナビ中も料金とボタンが見える）
+    pg.fill('#q', '大阪駅'); pg.press('#q', 'Enter'); pg.wait_for_selector('#results [data-i]'); pg.click('#results [data-i="0"]')
+    pg.wait_for_selector('#pinBar:not([hidden])'); pg.click('#pinBar [data-a=nav]'); pg.wait_for_selector('#sheet [data-a=go]'); pg.click('#sheet [data-a=go]'); pg.wait_for_function('!!window.__app.state.nav')
+    pg.evaluate('p=>__app.onPos(p)', {'lat': 34.6975, 'lng': 135.4868 + 0.0011 * 8, 'acc': 8, 'spd': 11, 'hdg': 90, 't': 0})
+    assert pg.inner_text('#navArrow') == '↰' and pg.locator('#fare').is_visible() and pg.locator('#meter').is_visible() and not pg.locator('.search').is_visible()
+    press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'"); pg.screenshot(path='/tmp/sim_nav.png'); press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'")
+    pg.click('#navEnd')
+    # 9) メニューの各画面
+    for a in ('explore', 'stats', 'ic', 'legend', 'traffic', 'fare', 'set'):
+        pg.click('#btnMenu'); pg.click(f'#sheet [data-a={a}]'); pg.wait_for_timeout(250)
+        if a == 'explore': pg.wait_for_selector('#sheet'); pg.click('#sheet [data-a=x]')
+        if a == 'stats': pg.click('#sheet [data-a=x]')
+        if a == 'fare': assert '1.2km まで ¥600' in pg.inner_text('#dialogBox') and '231m ごとに ¥100' in pg.inner_text('#dialogBox') and '1分25秒' in pg.inner_text('#dialogBox'); pg.click('#dialogBox [data-a=close]')
+        if a == 'set': pg.click('#dialogBox [data-a=close]')
+    pg.click('#btnMenu'); pg.click('#sheet [data-a=legend]'); pg.wait_for_timeout(200)
+
+    # 10) 画面の配置：部品どうしが重ならない（スマホ縦向き、タブレット横向き）
+    box = lambda sel: pg.locator(sel).bounding_box()
+
     def no_overlap(sels):
-        bs=[(s,box(s)) for s in sels if pg.locator(s).is_visible()]
-        for a in range(len(bs)):
-            for b_ in range(a+1,len(bs)):
-                (sa,A),(sb,B)=bs[a],bs[b_]
-                assert A['x']+A['width']<=B['x'] or B['x']+B['width']<=A['x'] or A['y']+A['height']<=B['y'] or B['y']+B['height']<=A['y'], ('重なり',sa,A,sb,B)
+        bs = [(s, box(s)) for s in sels if pg.locator(s).is_visible()]
+        for i in range(len(bs)):
+            for j in range(i + 1, len(bs)):
+                (sa, A), (sb, B) = bs[i], bs[j]
+                assert A['x'] + A['width'] <= B['x'] or B['x'] + B['width'] <= A['x'] or A['y'] + A['height'] <= B['y'] or B['y'] + B['height'] <= A['y'], ('重なり', sa, A, sb, B)
         return len(bs)
-    parts=['[data-m=vacant]','[data-m=occupied]','[data-m=pay]','[data-m=pickup]','#btnS','#btnFollow','label.private','#legend','.zoom','.search','.top']
-    for W,H in ((900,560),(1024,600),(1180,820),(1280,800)):
-        pg.set_viewport_size({'width':W,'height':H}); pg.wait_for_timeout(200); assert no_overlap(parts)==len(parts)
-        v,o,pa,pk=box('[data-m=vacant]'),box('[data-m=occupied]'),box('[data-m=pay]'),box('[data-m=pickup]')
-        assert v['x']>W*0.78 and v['y']<H*0.1 and v['y']<o['y']<pa['y'] and pa['y']+pa['height']>H*0.9, (W,H,v,o,pa)      # 右端に上から 空車・実車・支払
-        assert abs((o['y']+o['height']/2)-H/2)<H*0.06 and v['height']>=H*0.14, (W,H,o)                                     # 実車は中央、ボタンは大きく
-        assert W*0.24<pk['x']<W*0.28 and pk['x']+pk['width']<W*0.46 and pk['y']+pk['height']>H*0.9, (W,H,pk)                # 迎車は下段の左から 2 番目
-    pg.set_viewport_size({'width':1180,'height':820}); pg.wait_for_timeout(200); m=box('[data-m=vacant]')
-    pg.screenshot(path='/tmp/shot_land_main.png')
-    pg.click('#btnExplore'); pg.wait_for_selector('#sheet .routebox'); sh=box('#sheet'); assert sh['x']<20 and sh['x']+sh['width']<m['x'], sh   # 画面は左、右端のボタンは隠れない
-    pg.screenshot(path='/tmp/shot_land.png'); pg.click('#sheet [data-a=go]'); pg.wait_for_function('!!window.__app.state.nav'); pg.wait_for_timeout(300)
-    assert not pg.locator('.search').is_visible()
-    navparts=['[data-m=vacant]','[data-m=occupied]','[data-m=pay]','[data-m=pickup]','#btnS','.navtop','.navbottom','#navSpeed','.navside']
-    for W,H in ((900,560),(1180,820)):
-        pg.set_viewport_size({'width':W,'height':H}); pg.wait_for_timeout(200); assert no_overlap(navparts)==len(navparts)
-    pg.click('#meter [data-m=occupied]'); pg.wait_for_function("__app.state.meter==='occupied'")   # ナビ中でも実車にできる
-    assert abs(pg.evaluate('Date.now()-__app.state.trip.start.t'))<10000, '乗車時刻は押した時刻'
-    pg.wait_for_timeout(200); assert no_overlap(navparts+['#tripBar'])==len(navparts)+1
-    pg.screenshot(path='/tmp/shot_land_nav.png'); pg.click('#meter [data-m=pay]'); pg.wait_for_function("__app.state.meter==='pay'"); pg.click('#navEnd')
-    pg.set_viewport_size({'width':390,'height':844}); pg.wait_for_timeout(200); pg.click('#meter [data-m=vacant]')
-    assert no_overlap(['[data-m=vacant]','[data-m=occupied]','[data-m=pay]','[data-m=pickup]','#btnS','#btnFollow','label.private','#legend','.zoom','.search','.top'])==11   # スマホ縦向き
-    pg.screenshot(path='/tmp/shot_portrait.png')
-    # 11) お客様用ページ
-    v=ctx.new_page(); v.on('pageerror', lambda e: errors.append('view pageerror: '+str(e)))
-    v.route('https://tile.openstreetmap.org/**', lambda r: r.abort())
-    v.goto('http://127.0.0.1:8765/view.html?c=taxi_01'); v.wait_for_function("document.querySelector('#badge').textContent.includes('空')")
-    print('view:', v.inner_text('#card').replace('\n',' | ')); assert 'なにわ 530 う 226' in v.inner_text('#card'); v.screenshot(path='/tmp/shot_view.png')
-    v.goto('http://127.0.0.1:8765/view.html?c=nobody'); v.wait_for_function("document.querySelector('#when').textContent.includes('公開されていません')"); print('view hidden OK')
+    parts = ['[data-m=vacant]', '[data-m=occupied]', '[data-m=pay]', '[data-m=pickup]', '#btnFollow', '#legend', '.zoom', '.search', '#btnMenu', '#fare']
+    for W, H in ((390, 844), (375, 667), (430, 932)):
+        pg.set_viewport_size({'width': W, 'height': H}); pg.wait_for_timeout(150); assert no_overlap(parts) == len(parts), (W, H)
+    pg.set_viewport_size({'width': 390, 'height': 844}); press('pickup'); press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'"); drive(2000); pg.screenshot(path='/tmp/sim_portrait.png')
+    for W, H in ((900, 560), (1024, 600), (1180, 820), (1280, 800)):
+        pg.set_viewport_size({'width': W, 'height': H}); pg.wait_for_timeout(150); assert no_overlap(parts) == len(parts), (W, H)
+        v, o, pa, pk = box('[data-m=vacant]'), box('[data-m=occupied]'), box('[data-m=pay]'), box('[data-m=pickup]')
+        assert v['x'] > W * 0.78 and v['y'] < H * 0.1 and v['y'] < o['y'] < pa['y'] and pa['y'] + pa['height'] > H * 0.9, (W, H, v, o, pa)   # 右端に上から 空車・実車・支払
+        assert W * 0.24 < pk['x'] < W * 0.28 and pk['y'] + pk['height'] > H * 0.9, (W, H, pk)                                               # 迎車は下段の左から 2 番目
+    pg.set_viewport_size({'width': 1180, 'height': 820}); pg.wait_for_timeout(150); pg.screenshot(path='/tmp/sim_land.png')
+    pg.click('#btnMenu'); pg.wait_for_selector('#sheet .menu'); sh = box('#sheet'); assert no_overlap(['#sheet', '#fare', '[data-m=vacant]', '[data-m=pay]']) == 4, sh; pg.click('#sheet [data-a=x]')
+    press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'"); pg.set_viewport_size({'width': 390, 'height': 844})
     b.close()
+
+fb = [u for u in requests if 'firebase' in u or 'firebasedatabase' in u]
+assert not fb, ('サーバーへの通信があってはいけない', fb[:3])
+print('no server traffic OK')
 print('ERRORS:', errors if errors else 'none')
 sys.exit(1 if errors else 0)
