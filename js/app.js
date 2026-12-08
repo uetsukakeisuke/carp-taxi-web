@@ -1,5 +1,6 @@
 import * as L from './logic.js';
 import { IC_SECTIONS } from './ic.js';
+import { EDITION, MAPS_KEY } from './config.js';
 
 // ============ 共通 ============
 const $ = s => document.querySelector(s);
@@ -21,6 +22,9 @@ const db = (() => { // 走行ルートは容量が大きいので IndexedDB に�
 
 const cfg = Object.assign({ key: '', mapId: '', avoidTolls: false, avoidHighways: false, voice: true, legend: true, ic: false, traffic: false, icEdit: false }, ls.get('cfg', {}));
 const saveCfg = () => ls.set('cfg', cfg);
+// 一般向け（無料版）では、配車記録・探索ナビ・高速 IC ハイライトなどドライバー向けの機能を出さない
+const PRO = EDITION === 'pro';
+const mapsKey = () => MAPS_KEY || cfg.key;
 let records = ls.get('records', []);
 const saveRecords = () => ls.set('records', records);
 
@@ -91,14 +95,14 @@ function applySetupLink() {
 }
 async function boot() {
   applySetupLink();
-  if (!cfg.key && !window.google?.maps) return showSetup();
-  try { await loadMaps(cfg.key); } catch (e) { return showSetup(e.message); }
+  if (!mapsKey() && !window.google?.maps) return showSetup();
+  try { await loadMaps(mapsKey()); } catch (e) { return showSetup(e.message); }
   G = google.maps;
   map = new G.Map($('#map'), {
     center: ls.get('last', { lat: 34.6975, lng: 135.4868 }), zoom: 16, mapId: cfg.mapId || 'DEMO_MAP_ID',
     renderingType: G.RenderingType?.VECTOR, disableDefaultUI: true, gestureHandling: 'greedy', clickableIcons: false,
   });
-  initUi(); startGeo(); renderRecords(); if (cfg.ic) drawIc(); if (cfg.traffic) setTraffic(true);
+  initUi(); startGeo(); renderRecords(); if (PRO && cfg.ic) drawIc(); if (cfg.traffic) setTraffic(true);
   restoreTrip(); setInterval(meterTick, 1000);
 }
 
@@ -263,8 +267,9 @@ let recOverlays = [], sliderMin = 0, live = true;
 const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 function renderRecords() {
   recOverlays.forEach(o => o.setMap(null)); recOverlays = [];
-  document.body.classList.toggle('nolegend', !cfg.legend);
-  if (!cfg.legend || !map) return;
+  const show = PRO && cfg.legend;
+  document.body.classList.toggle('nolegend', !show);
+  if (!show || !map) return;
   const dow = $('#dowSel').value;
   for (const r of records) {
     if (dow !== '' && r.dow !== +dow) continue;
@@ -310,7 +315,7 @@ async function setPin(pos, name = '', address = '') {
   pinInfo = { pos, name, address: address || await revGeo(pos) };
   const bar = $('#pinBar');
   bar.innerHTML = `<h2><span style="font-size:15px">📍 ${esc(pinInfo.name ? pinInfo.name + '　' : '')}<small style="color:#666;font-weight:400">${esc(pinInfo.address)}</small></span><button data-a="x">✕</button></h2>
-    <div class="row"><button class="btn blue" data-a="nav">ここへナビ</button><button class="btn orange" data-a="rec">配車記録を追加</button></div>`;
+    <div class="row"><button class="btn blue" data-a="nav">ここへナビ</button>${PRO ? '<button class="btn orange" data-a="rec">配車記録を追加</button>' : ''}</div>`;
   bar.hidden = false;
   bar.onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'x') clearPin(); if (a === 'nav') previewRoute(pinInfo.pos, pinInfo.name || pinInfo.address); if (a === 'rec') addRecordDialog(pinInfo.pos, pinInfo.address); };
 }
@@ -358,7 +363,7 @@ async function routesApi(o, d, via, alt, mod) { // Routes API（渋滞を考慮�
   const wp = p => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
   const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': cfg.key, 'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline,routes.legs.steps.distanceMeters,routes.legs.steps.navigationInstruction' },
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': mapsKey(), 'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline,routes.legs.steps.distanceMeters,routes.legs.steps.navigationInstruction' },
     body: JSON.stringify({ origin: wp(o), destination: wp(d), intermediates: via.map(wp), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE', computeAlternativeRoutes: alt && !via.length, routeModifiers: { avoidTolls: !!mod.avoidTolls, avoidHighways: !!mod.avoidHighways }, languageCode: 'ja', units: 'METRIC' }),
   });
   if (!r.ok) throw new Error('Routes API ' + r.status);
@@ -520,9 +525,9 @@ function showStats() {
 }
 function showSettings() {
   const chk = (k, t) => `<button data-a="t" data-k="${k}" class="${cfg[k] ? 'on' : ''}">${t}</button>`;
-  dialog(`<h2>設定</h2><div class="tags">${chk('voice', '音声案内')}${chk('avoidTolls', '有料道路を使わない')}${chk('avoidHighways', '高速を使わない')}${chk('icEdit', 'IC の位置を調整する')}</div>
-    <p style="font-size:13px;color:#666">「IC の位置を調整する」をオンにすると、高速 IC のラベルをドラッグして正しい位置に直せます。</p>
-    <div class="actions"><button class="txt" data-a="key">API キーを変更</button><button class="txt" data-a="close">閉じる</button></div>`, {
+  dialog(`<h2>設定</h2><div class="tags">${chk('voice', '音声案内')}${chk('avoidTolls', '有料道路を使わない')}${chk('avoidHighways', '高速を使わない')}${PRO ? chk('icEdit', 'IC の位置を調整する') : ''}</div>
+    ${PRO ? '<p style="font-size:13px;color:#666">「IC の位置を調整する」をオンにすると、高速 IC のラベルをドラッグして正しい位置に直せます。</p>' : ''}
+    <div class="actions">${MAPS_KEY ? '' : '<button class="txt" data-a="key">API キーを変更</button>'}<button class="txt" data-a="close">閉じる</button></div>`, {
     t(b) { cfg[b.dataset.k] = !cfg[b.dataset.k]; saveCfg(); if (b.dataset.k === 'icEdit') drawIc(); showSettings(); },
     key() { showSetup(); },
   });
@@ -530,8 +535,8 @@ function showSettings() {
 function showMenu() {
   const item = (a, ic, t, sub = '') => `<button data-a="${a}"><span>${ic}</span><span>${t}${sub ? `<small>${sub}</small>` : ''}</span></button>`;
   const go = f => () => { closeSheet(); f(); };
-  sheet('メニュー', `<div class="menu">${item('trips', '🧾', '乗車記録', '走行ルートと料金')}${item('explore', '🧭', '探索ナビ', '配車記録から巡回ルートを作成')}${item('stats', '📊', '配車統計')}
-    ${item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`)}${item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`)}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${item('set', '🔧', '設定')}</div>`, {
+  sheet('メニュー', `<div class="menu">${item('trips', '🧾', '乗車記録', '走行ルートと料金')}${PRO ? item('explore', '🧭', '探索ナビ', '配車記録から巡回ルートを作成') + item('stats', '📊', '配車統計') : ''}
+    ${PRO ? item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`) + item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`) : ''}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${item('set', '🔧', '設定')}</div>`, {
     explore: go(openExplore), trips: go(showTripList), stats: go(showStats), set: go(showSettings),
     fare: go(() => { const c = L.FARE; dialog(`<h2>料金のしくみ</h2><p>初乗り <b>${c.baseDist / 1000}km まで ${L.yen(c.base)}</b></p><p>以降 <b>${c.unitDist}m ごとに ${L.yen(c.unit)}</b></p><p>時速 ${c.slowKmh}km 以下のときは <b>${Math.floor(c.slowSec / 60)}分${c.slowSec % 60}秒ごとに ${L.yen(c.unit)}</b>（時間距離併用制）</p><p>迎車 <b>${L.yen(c.pickup)}</b>（1 回の乗車につき 1 度だけ）</p><p style="font-size:13px;color:#666">このアプリの料金はシミュレーションです。実際の運賃は車載メーターの表示に従います。</p><div class="actions"><button class="txt" data-a="close">閉じる</button></div>`); }),
     legend: go(() => { cfg.legend = !cfg.legend; saveCfg(); renderRecords(); }),
@@ -574,5 +579,5 @@ function initUi() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') meterTick(); else saveActive(); });
   setFollowUi(); updateScale();
 }
-window.__app = { get state() { return { trip, nav, records, me, meter, fare, total: L.fareTotal(fare) }; }, onPos: p => onPos(p), cfg };
+window.__app = { edition: EDITION, get state() { return { trip, nav, records, me, meter, fare, total: L.fareTotal(fare) }; }, onPos: p => onPos(p), cfg };
 boot();

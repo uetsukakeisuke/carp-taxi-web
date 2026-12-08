@@ -53,6 +53,7 @@ with sync_playwright() as p:
     pg.goto(URL); pg.wait_for_function('window.__map && window.__app.state.me')
     for sel in ('#btnS', '#btnPlate', '.private', '#chkPrivate', '.dot.vip', '.dot.ng', '#btnExplore'):
         assert pg.locator(sel).count() == 0, sel
+    assert pg.evaluate('__app.edition') == 'free' and not pg.locator('#legend').is_visible()   # 無料版：統計オーバーレイは出ない
     assert panel() == ['空車', '¥0', False], panel(); print('boot OK', panel())
 
     # 3) 迎車 → 実車 → 走行 → 支払 → 実車（再開）→ 空車   ＝アプリ配車
@@ -91,10 +92,11 @@ with sync_playwright() as p:
     pg.click('#sheet [data-a=x]'); pg.click('#btnMenu'); pg.click('#sheet [data-a=trips]'); pg.locator('#sheet [data-a=open]').first.click(); pg.wait_for_selector('#sheet .list'); assert '手上げ' in pg.inner_text('#sheet')
     pg.screenshot(path='/tmp/sim_trip.png'); pg.click('#sheet [data-a=x]')
 
-    # 7) 配車記録：上客・危険客の項目は無い
+    # 7) 無料版：地図をタップしても配車記録は登録できず、メニューにドライバー向けの項目が無い
     pg.evaluate('window.__map.h.click({latLng:new google.maps.LatLng(34.7025,135.4959)})'); pg.wait_for_selector('#pinBar:not([hidden])')
-    pg.click('#pinBar [data-a=rec]'); pg.wait_for_selector('#rTime'); assert pg.locator('#dialogBox [data-v]').count() == 0 and pg.locator('#rAge').count() == 0
-    pg.click('#dialogBox [data-a=ok]'); rec = json.loads(pg.evaluate('JSON.stringify(__app.state.records)')); assert len(rec) == 1 and set(rec[0]) == {'id', 'time', 'lat', 'lng', 'address', 'memo', 'type', 'createdAt', 'dow'}, rec
+    assert pg.locator('#pinBar [data-a=rec]').count() == 0 and pg.locator('#pinBar [data-a=nav]').count() == 1; pg.click('#pinBar [data-a=x]')
+    pg.click('#btnMenu'); items = [e.get_attribute('data-a') for e in pg.locator('#sheet .menu [data-a]').element_handles()]; print('free menu:', items)
+    assert items == ['trips', 'traffic', 'fare', 'set'], items; pg.click('#sheet [data-a=x]')
     # 8) 検索 → ルート → ナビ（ナビ中も料金とボタンが見える）
     pg.fill('#q', '大阪駅'); pg.press('#q', 'Enter'); pg.wait_for_selector('#results [data-i]'); pg.click('#results [data-i="0"]')
     pg.wait_for_selector('#pinBar:not([hidden])'); pg.click('#pinBar [data-a=nav]'); pg.wait_for_selector('#sheet [data-a=go]'); pg.click('#sheet [data-a=go]'); pg.wait_for_function('!!window.__app.state.nav')
@@ -103,13 +105,10 @@ with sync_playwright() as p:
     press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'"); pg.screenshot(path='/tmp/sim_nav.png'); press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'")
     pg.click('#navEnd')
     # 9) メニューの各画面
-    for a in ('explore', 'stats', 'ic', 'legend', 'traffic', 'fare', 'set'):
+    for a in ('traffic', 'fare', 'set'):
         pg.click('#btnMenu'); pg.click(f'#sheet [data-a={a}]'); pg.wait_for_timeout(250)
-        if a == 'explore': pg.wait_for_selector('#sheet'); pg.click('#sheet [data-a=x]')
-        if a == 'stats': pg.click('#sheet [data-a=x]')
         if a == 'fare': assert '1.2km まで ¥600' in pg.inner_text('#dialogBox') and '231m ごとに ¥100' in pg.inner_text('#dialogBox') and '1分25秒' in pg.inner_text('#dialogBox'); pg.click('#dialogBox [data-a=close]')
-        if a == 'set': pg.click('#dialogBox [data-a=close]')
-    pg.click('#btnMenu'); pg.click('#sheet [data-a=legend]'); pg.wait_for_timeout(200)
+        if a == 'set': assert pg.locator('#dialogBox [data-k=icEdit]').count() == 0; pg.click('#dialogBox [data-a=close]')
 
     # 10) 画面の配置：部品どうしが重ならない（スマホ縦向き、タブレット横向き）
     box = lambda sel: pg.locator(sel).bounding_box()
@@ -121,7 +120,14 @@ with sync_playwright() as p:
                 (sa, A), (sb, B) = bs[i], bs[j]
                 assert A['x'] + A['width'] <= B['x'] or B['x'] + B['width'] <= A['x'] or A['y'] + A['height'] <= B['y'] or B['y'] + B['height'] <= A['y'], ('重なり', sa, A, sb, B)
         return len(bs)
-    parts = ['[data-m=vacant]', '[data-m=occupied]', '[data-m=pay]', '[data-m=pickup]', '#btnFollow', '#legend', '.zoom', '.search', '#btnMenu', '#fare']
+    def no_overlap_page(page, sels):
+        bs = [(s, page.locator(s).bounding_box()) for s in sels if page.locator(s).is_visible()]
+        for i in range(len(bs)):
+            for j in range(i + 1, len(bs)):
+                (sa, A), (sb, B) = bs[i], bs[j]
+                assert A['x'] + A['width'] <= B['x'] or B['x'] + B['width'] <= A['x'] or A['y'] + A['height'] <= B['y'] or B['y'] + B['height'] <= A['y'], ('重なり', sa, A, sb, B)
+        return len(bs)
+    parts = ['[data-m=vacant]', '[data-m=occupied]', '[data-m=pay]', '[data-m=pickup]', '#btnFollow', '.zoom', '.search', '#btnMenu', '#fare']
     for W, H in ((390, 844), (375, 667), (430, 932)):
         pg.set_viewport_size({'width': W, 'height': H}); pg.wait_for_timeout(150); assert no_overlap(parts) == len(parts), (W, H)
     pg.set_viewport_size({'width': 390, 'height': 844}); press('pickup'); press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'"); drive(2000); pg.screenshot(path='/tmp/sim_portrait.png')
@@ -133,6 +139,25 @@ with sync_playwright() as p:
     pg.set_viewport_size({'width': 1180, 'height': 820}); pg.wait_for_timeout(150); pg.screenshot(path='/tmp/sim_land.png')
     pg.click('#btnMenu'); pg.wait_for_selector('#sheet .menu'); sh = box('#sheet'); assert no_overlap(['#sheet', '#fare', '[data-m=vacant]', '[data-m=pay]']) == 4, sh; pg.click('#sheet [data-a=x]')
     press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'"); pg.set_viewport_size({'width': 390, 'height': 844})
+
+    # 11) 有料版の設定に差し替えると、配車記録・探索ナビ・統計オーバーレイ・高速 IC が使える。運営側のキーがあれば入力画面は出ない
+    c2 = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    c2.route('**/js/config.js', lambda r: r.fulfill(status=200, content_type='text/javascript', body="export const EDITION = 'pro'; export const MAPS_KEY = 'OPERATOR_KEY';"))
+    c2.route('https://routes.googleapis.com/**', lambda r: (keys.append(r.request.headers.get('x-goog-api-key')), r.fulfill(status=200, content_type='application/json', body=json.dumps(routes))))
+    keys = []; q = c2.new_page(); q.on('pageerror', lambda e: errors.append('pro pageerror: ' + str(e))); q.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
+    q.goto(URL); q.wait_for_function('window.__map && window.__app.state.me'); assert q.evaluate('__app.edition') == 'pro' and q.locator('#legend').is_visible() and q.locator('#sKey').count() == 0
+    q.evaluate('window.__map.h.click({latLng:new google.maps.LatLng(34.7025,135.4959)})'); q.wait_for_selector('#pinBar [data-a=rec]'); q.click('#pinBar [data-a=rec]'); q.wait_for_selector('#rTime')
+    assert q.locator('#dialogBox [data-v]').count() == 0 and q.locator('#rAge').count() == 0                                   # 上客・危険客の項目は有料版にも無い
+    q.click('#dialogBox [data-a=ok]'); rec = json.loads(q.evaluate('JSON.stringify(__app.state.records)')); assert len(rec) == 1 and set(rec[0]) == {'id', 'time', 'lat', 'lng', 'address', 'memo', 'type', 'createdAt', 'dow'}, rec
+    q.click('#btnMenu'); items = [e.get_attribute('data-a') for e in q.locator('#sheet .menu [data-a]').element_handles()]; print('pro menu:', items)
+    assert items == ['trips', 'explore', 'stats', 'legend', 'ic', 'traffic', 'fare', 'set'], items
+    q.click('#sheet [data-a=explore]'); q.wait_for_selector('#sheet .routebox'); assert keys and keys[-1] == 'OPERATOR_KEY', keys; q.click('#sheet [data-a=x]')
+    for a in ('stats', 'ic', 'set'):
+        q.click('#btnMenu'); q.click(f'#sheet [data-a={a}]'); q.wait_for_timeout(200)
+        if a == 'stats': q.click('#sheet [data-a=x]')
+        if a == 'set': assert q.locator('#dialogBox [data-k=icEdit]').count() == 1 and q.locator('#dialogBox [data-a=key]').count() == 0; q.click('#dialogBox [data-a=close]')
+    assert no_overlap_page(q, ['[data-m=vacant]', '[data-m=occupied]', '[data-m=pay]', '[data-m=pickup]', '#btnFollow', '#legend', '.zoom', '.search', '#btnMenu', '#fare']) == 10
+    c2.close(); print('pro edition OK')
     b.close()
 
 fb = [u for u in requests if 'firebase' in u or 'firebasedatabase' in u]
