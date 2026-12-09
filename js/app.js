@@ -142,9 +142,27 @@ function preciseFix(ms = 6000, want = 15) {
     id = navigator.geolocation.watchPosition(g => { const p = toP(g); if (!best || p.acc <= best.acc || p.t - best.t > 3000) best = p; if (p.acc <= want) done(); }, () => { }, { enableHighAccuracy: true, maximumAge: 0 });
   });
 }
+// 住所の問い合わせは有料なので、同じ場所（約 10m 四方）は端末に覚えておいて使い回す
+const geoCache = new Map(Object.entries(ls.get('geo', {})));
 async function revGeo(p) {
-  try { const { results } = await new G.Geocoder().geocode({ location: { lat: p.lat, lng: p.lng }, language: 'ja' }); return cleanAddr(results[0]?.formatted_address); } catch { return ''; }
+  const k = `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`; if (geoCache.has(k)) return geoCache.get(k);
+  try {
+    const { results } = await new G.Geocoder().geocode({ location: { lat: p.lat, lng: p.lng }, language: 'ja' }), a = cleanAddr(results[0]?.formatted_address);
+    if (a) { geoCache.set(k, a); while (geoCache.size > 300) geoCache.delete(geoCache.keys().next().value); ls.set('geo', Object.fromEntries(geoCache)); }
+    return a;
+  } catch { return ''; }
 }
+// 乗車・降車の住所は記録時には問い合わせず、画面で見るときや CSV に出すときに、まだ無い分だけ取得して保存する
+async function fillAddr(list) {
+  let n = 0;
+  for (const t of list) {
+    if (!t?.start || !t.end || (t.start.address && t.end.address)) continue;
+    const [a, b] = await Promise.all([t.start.address || revGeo(t.start), t.end.address || revGeo(t.end)]);
+    if (a || b) { t.start.address = a; t.end.address = b; await db.put('trips', t); n++; }
+  }
+  return n;
+}
+const needAddr = list => list.some(t => !t.start.address || !t.end.address);
 const cleanAddr = a => String(a || '').replace(/^日本、\s*/, '').replace(/〒\d{3}-\d{4}\s*/, '');
 
 // ============ メーター：空車・実車・迎車・支払 と料金、走行ルートの記録 ============
@@ -196,7 +214,6 @@ async function finishTrip() { // 乗車 1 件を保存する（走行ルート�
   t.fare = L.fareTotal(fare); t.fareMeter = L.fareMeter(fare); t.pickup = fare.pickup; t.category = fare.pickup ? 'app' : 'street';
   t.meterDist = fare.dist; t.runSec = fare.runSec; t.slowSec = fare.slowSec;
   await db.put('trips', t);
-  revGeo(t.end).then(a => { t.end.address = a; db.put('trips', t); });
 }
 async function pressMeter(to) {
   if (meterBusy) return;
@@ -218,7 +235,6 @@ async function pressMeter(to) {
       trip = { id: 't' + Date.now(), start: { ...fix, address: '' }, pts: [pt(fix)], end: null };
       tripLine = new G.Polyline({ map, path: [fix], strokeColor: '#fb8c00', strokeWeight: 5, strokeOpacity: .9 });
       fare.started = true; fare.lastT = fix.t; fare.lastPos = { lat: fix.lat, lng: fix.lng };
-      const t = trip; revGeo(fix).then(a => { t.start.address = a; });
     } else if (meter === 'occupied') {                   // 実車から 支払／空車：加算を止めて降車地点を記録
       const fix = await measure(); if (!fix) return;
       L.fareTick(fare, fix.t, L.FARE, true);
@@ -250,16 +266,18 @@ function drawLog(t, color = '#fb8c00') { // 走行ルートと通過時刻のマ
   const last = t.pts[t.pts.length - 1]; mk(last, '降', `${hms(last.t)} 終了`, '#e53935');
   const bd = new G.LatLngBounds(); t.pts.forEach(p => bd.extend(p)); follow = false; setFollowUi(); map.fitBounds(bd, viewPad(260));
 }
+const showAddr = (t, a, b) => { if (needAddr([t])) fillAddr([t]).then(() => { const x = $(a), y = $(b); if (x && y) { x.textContent = t.start.address; y.textContent = t.end.address; } }); };
 function showTrip(t) {
   drawLog(t);
   const ev = (t.events || []).map(e => `<div><small>${hms(e.t)}</small>　${e.dir}</div>`).join('');
-  sheet('乗車記録', `<div class="list"><div><b>乗車 ${hms(t.start.t)}</b><small>${esc(t.start.address)}（精度 約${Math.round(t.start.acc || 0)}m）</small></div>
-    <div><b>降車 ${hms(t.end.t)}</b><small>${esc(t.end.address)}（精度 約${Math.round(t.end.acc || 0)}m）</small></div>
+  sheet('乗車記録', `<div class="list"><div><b>乗車 ${hms(t.start.t)}</b><small><span id="adS">${esc(t.start.address)}</span>（精度 約${Math.round(t.start.acc || 0)}m）</small></div>
+    <div><b>降車 ${hms(t.end.t)}</b><small><span id="adE">${esc(t.end.address)}</span>（精度 約${Math.round(t.end.acc || 0)}m）</small></div>
     <div><b>${t.fare != null ? `${L.yen(t.fare)}　` : ''}${L.fmtDist(t.meterDist ?? t.dist ?? 0)}・${L.fmtDur((t.end.t - t.start.t) / 1000)}</b>${t.fare != null ? `<small>${t.pickup ? `アプリ配車（運賃 ${L.yen(t.fareMeter)} ＋ 迎車 ${L.yen(t.fare - t.fareMeter)}）` : '手上げ'}</small>` : ''}<small>曲がり角 ${(t.events || []).length} か所（地図の点をタップすると通過時刻）</small></div>${ev ? `<div>${ev}</div>` : ''}</div>
     <div class="row"><button class="btn" data-a="csv">CSV で保存</button><button class="btn red" data-a="del">削除</button></div>`, {
     csv() { download(`trip_${t.id}.csv`, '時刻,緯度,経度,精度m\n' + t.pts.map(p => `${new Date(p.t).toISOString()},${p.lat},${p.lng},${Math.round(p.acc || 0)}`).join('\n'), 'text/csv'); },
     async del() { await db.del('trips', t.id); closeSheet(); toast('削除しました'); },
   }, clearTripOverlays, true);
+  showAddr(t, '#adS', '#adE');
 }
 async function showTripList() {
   const all = (await db.all('trips')).sort((a, b) => b.start.t - a.start.t);
@@ -543,12 +561,14 @@ async function showReport(day = L.dayKey(Date.now(), cfg.dayStart)) {
     <div class="kpi"><div><small>売上</small><b>${L.yen(s.sales)}</b></div><div><small>乗車件数</small><b>${s.count} 件</b></div></div>
     <div class="kpi sub"><div><small>実車距離</small><b>${(s.dist / 1000).toFixed(1)}km</b></div><div><small>実車時間</small><b>${s.runSec ? L.fmtDur(s.runSec) : '0分'}</b></div><div><small>1件あたり</small><b>${L.yen(s.count ? s.sales / s.count : 0)}</b></div></div>
     <h3>乗車区分別売上</h3>${catBars(s)}
-    <h3>乗車の一覧</h3>${list.length ? `<div class="list">${list.map(t => `<button data-a="open" data-id="${t.id}"><b>${hm(t.start.t)} → ${hm(t.end.t)}　${L.yen(t.fare || 0)}　${catTag(t)}</b><small>${esc(t.start.address)} → ${esc(t.end.address)}　${L.fmtDist(t.meterDist ?? t.dist ?? 0)}</small></button>`).join('')}</div>` : '<p>この日の乗車記録はありません。</p>'}
+    <h3>乗車の一覧</h3>${list.length ? `<div class="list">${list.map(t => `<button data-a="open" data-id="${t.id}"><b>${hm(t.start.t)} → ${hm(t.end.t)}　${L.yen(t.fare || 0)}　${catTag(t)}</b><small>${t.start.address && t.end.address ? `${esc(t.start.address)} → ${esc(t.end.address)}　` : ''}${L.fmtDist(t.meterDist ?? t.dist ?? 0)}</small></button>`).join('')}</div>` : '<p>この日の乗車記録はありません。</p>'}
+    ${needAddr(list) ? '<div class="row"><button class="btn" data-a="addr">📍 乗車地・降車地の住所を表示</button></div>' : ''}
     <div class="row"><button class="btn blue" data-a="map">🗺 地図で見る</button><button class="btn" data-a="csv">CSV で保存</button></div>`, {
+    async addr() { toast('住所を取得中…'); await fillAddr(list); showReport(day); },
     prev() { showReport(L.shiftDay(day, -1)); }, next() { showReport(L.shiftDay(day, 1)); },
     open(b) { showTrip(list.find(t => t.id === b.dataset.id)); },
     map() { showAnalysis({ range: 'day', from: day, to: day }); },
-    csv() { download(`eigyo_nippo_${day}.csv`, '﻿' + L.reportCsv(list, cfg.dayStart), 'text/csv'); },
+    async csv() { if (needAddr(list)) { toast('住所を取得中…'); await fillAddr(list); } download(`eigyo_nippo_${day}.csv`, '﻿' + L.reportCsv(list, cfg.dayStart), 'text/csv'); },
   });
 }
 let anaOverlays = [];
@@ -597,8 +617,9 @@ async function showAnalysis(preset) {
 }
 function showRide(t) { // 分析マップ上の 1 件
   dialog(`<h2>${md(t.start.t)} ${hm(t.start.t)} → ${hm(t.end.t)}</h2><p><b style="font-size:24px">${L.yen(t.fare || 0)}</b>　${catTag(t)}</p>
-    <p>乗車：${esc(t.start.address)}<br>降車：${esc(t.end.address)}</p><p>${L.fmtDist(t.meterDist ?? t.dist ?? 0)}・${L.fmtDur((t.end.t - t.start.t) / 1000)}</p>
+    <p>乗車：<span id="rdS">${esc(t.start.address)}</span><br>降車：<span id="rdE">${esc(t.end.address)}</span></p><p>${L.fmtDist(t.meterDist ?? t.dist ?? 0)}・${L.fmtDur((t.end.t - t.start.t) / 1000)}</p>
     <div class="actions"><button class="txt" data-a="close">閉じる</button><button class="btn blue" style="flex:none" data-a="open">走行ルートを見る</button></div>`, { open() { closeDialog(); showTrip(t); } });
+  showAddr(t, '#rdS', '#rdE');
 }
 
 // ============ メニューと各画面 ============

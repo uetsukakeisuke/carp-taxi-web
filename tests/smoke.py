@@ -102,10 +102,12 @@ with sync_playwright() as p:
     pg.wait_for_timeout(4500); s = st(); assert 3 <= s['slow'] <= 6 and s['dist'] == 0 and s['total'] == 600, s; print('slow time accrues:', round(s['slow'], 1), 's')
     drive(500); pg.reload(); pg.wait_for_function("window.__map && __app.state.meter==='occupied'"); assert st()['total'] == 600 and st()['trip']   # 実車中の再読み込み
     press('pay'); pg.wait_for_function("__app.state.meter==='pay'"); press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'"); pg.wait_for_timeout(300)
+    assert pg.evaluate('window.__geo||0') == 0, '乗車・降車の時点では住所を問い合わせない'
     # 6) 乗車記録：料金と乗車区分が残る
     pg.click('#btnMenu'); pg.click('#sheet [data-a=trips]'); pg.wait_for_selector('#sheet [data-a=open]'); lst = pg.inner_text('#sheet .list'); print('trips:', ' / '.join(l for l in lst.split('\n') if '¥' in l))
     assert lst.count('¥') == 3 and '¥1,400' in lst and '¥1,000' in lst and '¥600' in lst, lst
-    pg.locator('#sheet [data-a=open]').last.click(); pg.wait_for_selector('#sheet .list'); d = pg.inner_text('#sheet'); assert '¥1,400' in d and 'アプリ配車' in d and '迎車 ¥400' in d, d
+    pg.locator('#sheet [data-a=open]').last.click(); pg.wait_for_selector('#sheet .list'); pg.wait_for_function("document.querySelector('#adE')?.textContent.includes('福島')"); assert pg.evaluate('window.__geo') == 2   # 開いた 1 件の乗車地・降車地だけ取得
+    d = pg.inner_text('#sheet'); assert '¥1,400' in d and 'アプリ配車' in d and '迎車 ¥400' in d, d
     pg.click('#sheet [data-a=x]'); pg.click('#btnMenu'); pg.click('#sheet [data-a=trips]'); pg.locator('#sheet [data-a=open]').first.click(); pg.wait_for_selector('#sheet .list'); assert '手上げ' in pg.inner_text('#sheet')
     pg.screenshot(path='/tmp/sim_trip.png'); pg.click('#sheet [data-a=x]')
 
@@ -190,6 +192,10 @@ with sync_playwright() as p:
         q.click('#meter [data-m=pay]'); q.wait_for_function("__app.state.meter==='pay'"); q.click('#meter [data-m=vacant]'); q.wait_for_function("__app.state.meter==='vacant'"); q.wait_for_timeout(250)
     ride(False, 500, 0); ride(True, 1500, 0)
     q.click('#btnMenu'); q.click('#sheet [data-a=report]'); q.wait_for_selector('#sheet .kpi'); rp = q.inner_text('#sheet'); print('report:', ' | '.join(l for l in rp.split('\n') if l.strip())[:330])
+    g0 = q.evaluate('window.__geo||0'); assert '福島' not in rp and q.locator('#sheet [data-a=addr]').count() == 1           # 日報を開いただけでは住所を問い合わせない
+    q.click('#sheet [data-a=addr]'); q.wait_for_function("document.querySelector('#sheet .list')?.innerText.includes('福島')"); g1 = q.evaluate('window.__geo')
+    assert 1 <= g1 - g0 <= 4 and q.locator('#sheet [data-a=addr]').count() == 0, (g0, g1); q.click('#sheet [data-a=next]'); q.wait_for_function("document.querySelector('#sheet').innerText.includes('この日の乗車記録はありません')"); q.click('#sheet [data-a=prev]'); q.wait_for_function("document.querySelector('#sheet').innerText.includes('福島')")
+    assert q.evaluate('window.__geo') == g1; rp = q.inner_text('#sheet'); print('address on demand OK', g0, g1)   # 一度取得した住所は保存され、再取得しない
     assert '¥1,800' in rp and '2 件' in rp and '手上げ（1件）' in rp and 'アプリ（1件）' in rp and '¥600' in rp and '¥1,200' in rp and '¥900' in rp, rp
     q.screenshot(path='/tmp/sim_report.png')
     q.click('#sheet [data-a=prev]'); q.wait_for_function("document.querySelector('#sheet').innerText.includes('この日の乗車記録はありません')"); assert '¥0' in q.inner_text('#sheet .kpi')

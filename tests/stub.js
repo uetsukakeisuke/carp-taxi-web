@@ -10,7 +10,7 @@
   window.google = { maps: {
     Map: Map_, Marker: Ov, Circle: Ov, Polyline: Ov, InfoWindow: Ov, TrafficLayer: Ov, LatLng,
     LatLngBounds: class { extend() { } }, Size: class { }, Point: class { }, SymbolPath: { CIRCLE: 0, FORWARD_CLOSED_ARROW: 1 }, RenderingType: { VECTOR: 'VECTOR' },
-    Geocoder: class { async geocode(q) { const p = q.location || { lat: 34.7025, lng: 135.4959 }; return { results: [{ formatted_address: '日本、〒553-0003 大阪府大阪市福島区福島６丁目１７−７', geometry: { location: new LatLng(p.lat, p.lng) } }] }; } },
+    Geocoder: class { async geocode(q) { if (q.location) window.__geo = (window.__geo || 0) + 1; const p = q.location || { lat: 34.7025, lng: 135.4959 }; return { results: [{ formatted_address: '日本、〒553-0003 大阪府大阪市福島区福島６丁目１７−７', geometry: { location: new LatLng(p.lat, p.lng) } }] }; } },
     importLibrary: async () => ({ Place: { searchByText: async () => ({ places: [{ displayName: '大阪駅', formattedAddress: '日本、大阪府大阪市北区梅田３丁目１−１', location: new LatLng(34.7025, 135.4959) }] }) } }),
     DirectionsService: class { async route() { throw new Error('stub'); } },
   } };
