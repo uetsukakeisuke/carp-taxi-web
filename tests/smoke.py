@@ -197,7 +197,14 @@ with sync_playwright() as p:
     e = c3.new_page(); e.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
     e.goto(URL + '?edition=pro'); e.wait_for_function('window.__map'); assert e.evaluate('[__app.edition, location.search]') == ['pro', '']
     e.goto(URL); e.wait_for_function('window.__map'); assert e.evaluate('__app.edition') == 'pro'
-    e.goto(URL + '?edition=free'); e.wait_for_function('window.__map'); assert e.evaluate('__app.edition') == 'free'; c3.close(); print('edition switch OK')
+    e.goto(URL + '?edition=free'); e.wait_for_function('window.__map'); assert e.evaluate('__app.edition') == 'free'
+    # 設定画面からも切り替えられる。切り替えてもメーターの状態と乗車記録は残る
+    e.click('#meter [data-m=pickup]'); e.wait_for_function("__app.state.meter==='pickup'")
+    e.click('#btnMenu'); e.click('#sheet [data-a=set]'); assert 'on' in e.get_attribute('#dialogBox [data-v=free]', 'class'); e.click('#dialogBox [data-v=pro]')
+    e.wait_for_function("window.__map && __app.edition==='pro'"); assert e.evaluate('[__app.state.meter, __app.state.total]') == ['pickup', 400]
+    e.click('#btnMenu'); assert e.locator('#sheet [data-a=report]').count() == 1; e.click('#sheet [data-a=set]'); e.click('#dialogBox [data-v=free]')
+    e.wait_for_function("window.__map && __app.edition==='free'"); e.click('#btnMenu'); assert e.locator('#sheet [data-a=report]').count() == 0
+    c3.close(); print('edition switch OK')
     b.close()
 
 fb = [u for u in requests if 'firebase' in u or 'firebasedatabase' in u]

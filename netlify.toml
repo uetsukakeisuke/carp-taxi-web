@@ -1,0 +1,4 @@
+# GitHub の simulator ブランチに変更が入ると、Netlify が自動で公開し直す。
+[build]
+  command = "sh build.sh"
+  publish = "."

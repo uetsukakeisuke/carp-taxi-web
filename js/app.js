@@ -601,7 +601,10 @@ function showSettings() {
   dialog(`<h2>設定</h2><div class="tags">${chk('voice', '音声案内')}${chk('avoidTolls', '有料道路を使わない')}${chk('avoidHighways', '高速を使わない')}${PRO ? chk('icEdit', 'IC の位置を調整する') : ''}</div>
     ${PRO ? `<p style="font-size:13px;color:#666">「IC の位置を調整する」をオンにすると、高速 IC のラベルをドラッグして正しい位置に直せます。</p>
     <label>営業日の区切り（この時刻より前の乗車は、前日の営業日報に入れる）</label><select id="sDay">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(h => `<option value="${h}" ${h === cfg.dayStart ? 'selected' : ''}>${h}時</option>`).join('')}</select>` : ''}
+    <label>版の切り替え（課金の仕組みができるまでの仮の機能）</label>
+    <div class="tags"><button data-a="ed" data-v="free" class="${PRO ? '' : 'on'}">無料版</button><button data-a="ed" data-v="pro" class="${PRO ? 'on' : ''}">有料版</button></div>
     <div class="actions">${MAPS_KEY ? '' : '<button class="txt" data-a="key">API キーを変更</button>'}<button class="txt" data-a="close">閉じる</button></div>`, {
+    ed(b) { if ((b.dataset.v === 'pro') === PRO) return; saveActive(); ls.set('edition', b.dataset.v); location.reload(); },
     t(b) { cfg[b.dataset.k] = !cfg[b.dataset.k]; saveCfg(); if (b.dataset.k === 'icEdit') drawIc(); showSettings(); },
     key() { showSetup(); },
   });
