@@ -4,7 +4,7 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:-apple-system,BlinkMa
 #map{position:fixed!important;inset:0;width:100%;height:100%;background:#e8eaed}
 button{font:inherit;border:0;cursor:pointer;color:inherit}
 [hidden]{display:none!important}
-#ui>*,#nav>*{position:fixed;z-index:5}
+#ui>*,#nav>*,.dock>*{position:fixed;z-index:5}
 
 .round{width:46px;height:46px;border-radius:50%;background:#fff;font-size:22px;flex:none}
 .search input{flex:1;min-width:0;border:0;outline:0;font-size:17px;background:transparent;padding:8px 0}
@@ -112,15 +112,47 @@ body.nolegend .legend{display:none}
 .follow{bottom:calc(16px + env(safe-area-inset-bottom));background:#9e9e9e}.follow.on{background:#1e88e5}
 
 /* ナビ中も 空車・実車・支払・迎車 と料金は見えるように残す */
-body.navi #ui>:not(.meter):not(.fare){display:none}
+body.navi #ui>:not(.dock){display:none}
 body.navi .meter{left:92px;bottom:calc(96px + env(safe-area-inset-bottom))}
 body.navi .fare{top:auto;bottom:calc(318px + env(safe-area-inset-bottom));left:92px;right:118px;padding:4px 10px;border-radius:12px;border-width:2px}
 body.navi .fare .famount{font-size:26px}body.navi .fare .fsub{display:none}body.navi .fare .fhead{flex-direction:row}
+
+/* ===== ボタンの見た目：いまの状態は塗りつぶし、それ以外は白地に色文字（薄くしない） ===== */
+.m-vacant{--c:#e53935}.m-occupied{--c:#1a4fd6}.m-pay{--c:#ef6c00}.meter .m-pickup{--c:#546e7a}
+.meter button,.meter .m-pickup{opacity:1;background:#fff;color:var(--c);border:3px solid var(--c);box-shadow:0 2px 8px rgba(0,0,0,.18)}
+.meter button.on,.meter .m-pickup.on{background:var(--c);color:#fff;border-color:#fff;box-shadow:0 0 0 3px var(--c),0 4px 12px rgba(0,0,0,.3)}
+.meter.busy button{opacity:.45}
+.dock{display:contents}
+
+/* ===== スマホ（縦向き）：料金と 4 つのボタンを画面下の 1 枚にまとめ、親指で押しやすくする ===== */
+@media not all and (orientation:landscape) and (min-width:900px) and (min-height:540px){
+  .dock{display:block;left:0;right:0;bottom:0;background:#fff;border-radius:22px 22px 0 0;box-shadow:0 -4px 18px rgba(0,0,0,.22);padding:10px 12px calc(12px + env(safe-area-inset-bottom))}
+  .dock>*{position:static}
+  .dock .fare{box-shadow:none;margin-bottom:10px;padding:8px 14px 9px}
+  .dock .meter{display:grid;grid-template-columns:1fr 1fr;gap:8px;max-width:none}
+  .dock .meter button,.dock .meter .m-pickup{height:60px;font-size:25px;border-radius:14px;box-shadow:none}
+  .dock .meter button.on,.dock .meter .m-pickup.on{box-shadow:0 0 0 3px var(--c)}
+  .m-pickup{order:3}.m-pay{order:4}                       /* 下段は左に 迎車、右に 支払（車載メーターと同じ側） */
+  .follow{right:12px;bottom:calc(262px + env(safe-area-inset-bottom));width:58px;height:58px}
+  .follow span{font-size:24px}.follow small{display:none}
+  .zoom{left:10px;bottom:calc(262px + env(safe-area-inset-bottom))}
+  .legend{left:66px;bottom:calc(262px + env(safe-area-inset-bottom))}
+  .toast{top:calc(76px + env(safe-area-inset-top))}
+  body.navi .toast{top:calc(118px + env(safe-area-inset-top))}
+  .sheet.small{z-index:9}
+  /* ナビ中：到着予定の帯の上に、料金 1 行とボタン 1 列に縮めて置く */
+  body.navi .dock{left:8px;right:8px;bottom:calc(86px + env(safe-area-inset-bottom));border-radius:16px;padding:8px}
+  body.navi .dock .fare{margin-bottom:8px;padding:4px 12px;border-width:2px;border-radius:12px}
+  body.navi .dock .meter{grid-template-columns:repeat(4,1fr);gap:6px}
+  body.navi .dock .meter button,body.navi .dock .meter .m-pickup{height:46px;font-size:17px;letter-spacing:0;border-width:2.5px}
+  .speed{bottom:calc(210px + env(safe-area-inset-bottom))}
+}
 
 /* ===== タブレット横向き：車載メーターの画面と同じ位置にボタンを置く =====
    右端に上から 空車・実車・支払（画面の高さいっぱいに等間隔）、下段の左から 2 番目に 迎車。
    料金とメニュー類は左側に出して、地図とボタンを隠さない。 */
 @media (orientation:landscape) and (min-width:900px) and (min-height:540px){
+  .meter{display:flex;flex-direction:column}
   .menubtn{top:calc(12px + env(safe-area-inset-top));right:206px}
   .search{top:calc(12px + env(safe-area-inset-top));left:12px;right:264px}
   .results{top:calc(70px + env(safe-area-inset-top));left:12px;right:264px}

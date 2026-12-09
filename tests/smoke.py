@@ -40,6 +40,23 @@ with sync_playwright() as p:
     panel = lambda: [pg.inner_text(s) for s in ('#fState', '#fAmount')] + [pg.locator('#fPick').is_visible()]
     press = lambda m: pg.click(f'#meter [data-m={m}]')
 
+    box = lambda sel: pg.locator(sel).bounding_box()
+
+    def no_overlap(sels):
+        bs = [(s, box(s)) for s in sels if pg.locator(s).is_visible()]
+        for i in range(len(bs)):
+            for j in range(i + 1, len(bs)):
+                (sa, A), (sb, B) = bs[i], bs[j]
+                assert A['x'] + A['width'] <= B['x'] or B['x'] + B['width'] <= A['x'] or A['y'] + A['height'] <= B['y'] or B['y'] + B['height'] <= A['y'], ('重なり', sa, A, sb, B)
+        return len(bs)
+    def no_overlap_page(page, sels):
+        bs = [(s, page.locator(s).bounding_box()) for s in sels if page.locator(s).is_visible()]
+        for i in range(len(bs)):
+            for j in range(i + 1, len(bs)):
+                (sa, A), (sb, B) = bs[i], bs[j]
+                assert A['x'] + A['width'] <= B['x'] or B['x'] + B['width'] <= A['x'] or A['y'] + A['height'] <= B['y'] or B['y'] + B['height'] <= A['y'], ('重なり', sa, A, sb, B)
+        return len(bs)
+
     def drive(meters, x0=0):  # 時速 36km（10m/秒）で東へ走る。時刻は 1 秒ずつ先へ進める
         pg.evaluate('''([x0, meters, per, lat, lng]) => { const t0 = Math.max(Date.now(), __app.state.fare.lastT || 0);
             for (let s = 1; s <= meters / 10; s++) __app.onPos({ lat, lng: lng + (x0 + s * 10) / per, acc: 5, spd: 10, hdg: 90, t: t0 + s * 1000 }); }''', [x0, meters, PER_DEG, START[0], START[1]])
@@ -102,6 +119,7 @@ with sync_playwright() as p:
     pg.wait_for_selector('#pinBar:not([hidden])'); pg.click('#pinBar [data-a=nav]'); pg.wait_for_selector('#sheet [data-a=go]'); pg.click('#sheet [data-a=go]'); pg.wait_for_function('!!window.__app.state.nav')
     pg.evaluate('p=>__app.onPos(p)', {'lat': 34.6975, 'lng': 135.4868 + 0.0011 * 8, 'acc': 8, 'spd': 11, 'hdg': 90, 't': 0})
     assert pg.inner_text('#navArrow') == '↰' and pg.locator('#fare').is_visible() and pg.locator('#meter').is_visible() and not pg.locator('.search').is_visible()
+    assert no_overlap(['#dock', '.navbottom', '.navtop', '#navSpeed', '.navside']) == 5
     press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'"); pg.screenshot(path='/tmp/sim_nav.png'); press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'")
     pg.click('#navEnd')
     # 9) メニューの各画面
@@ -111,25 +129,15 @@ with sync_playwright() as p:
         if a == 'set': assert pg.locator('#dialogBox [data-k=icEdit]').count() == 0; pg.click('#dialogBox [data-a=close]')
 
     # 10) 画面の配置：部品どうしが重ならない（スマホ縦向き、タブレット横向き）
-    box = lambda sel: pg.locator(sel).bounding_box()
-
-    def no_overlap(sels):
-        bs = [(s, box(s)) for s in sels if pg.locator(s).is_visible()]
-        for i in range(len(bs)):
-            for j in range(i + 1, len(bs)):
-                (sa, A), (sb, B) = bs[i], bs[j]
-                assert A['x'] + A['width'] <= B['x'] or B['x'] + B['width'] <= A['x'] or A['y'] + A['height'] <= B['y'] or B['y'] + B['height'] <= A['y'], ('重なり', sa, A, sb, B)
-        return len(bs)
-    def no_overlap_page(page, sels):
-        bs = [(s, page.locator(s).bounding_box()) for s in sels if page.locator(s).is_visible()]
-        for i in range(len(bs)):
-            for j in range(i + 1, len(bs)):
-                (sa, A), (sb, B) = bs[i], bs[j]
-                assert A['x'] + A['width'] <= B['x'] or B['x'] + B['width'] <= A['x'] or A['y'] + A['height'] <= B['y'] or B['y'] + B['height'] <= A['y'], ('重なり', sa, A, sb, B)
-        return len(bs)
     parts = ['[data-m=vacant]', '[data-m=occupied]', '[data-m=pay]', '[data-m=pickup]', '#btnFollow', '.zoom', '.search', '#btnMenu', '#fare']
-    for W, H in ((390, 844), (375, 667), (430, 932)):
+    for W, H in ((390, 844), (375, 667), (360, 640), (430, 932)):
         pg.set_viewport_size({'width': W, 'height': H}); pg.wait_for_timeout(150); assert no_overlap(parts) == len(parts), (W, H)
+        assert no_overlap(['#dock', '#btnFollow', '.zoom', '.search', '#btnMenu']) == 5, (W, H)                       # 画面下の 1 枚と、地図上の部品が重ならない
+        dk, v, o, pk, pa = box('#dock'), box('[data-m=vacant]'), box('[data-m=occupied]'), box('[data-m=pickup]'), box('[data-m=pay]')
+        assert dk['x'] == 0 and dk['width'] == W and abs(dk['y'] + dk['height'] - H) < 1 and dk['height'] < H * 0.45, (W, H, dk)   # 下端いっぱい、高さは画面の 45% 未満
+        assert v['y'] == o['y'] and pk['y'] == pa['y'] and v['x'] < o['x'] and pk['x'] < pa['x'] and v['y'] < pk['y'], (v, o, pk, pa)   # 上段 空車・実車、下段 迎車・支払
+        assert min(b_['height'] for b_ in (v, o, pk, pa)) >= 56 and min(b_['width'] for b_ in (v, o, pk, pa)) >= W * 0.42, (W, H)     # 押しやすい大きさ
+        assert float(pg.evaluate("getComputedStyle(document.querySelector('[data-m=occupied]')).opacity")) == 1                     # 押していないボタンも薄くしない
     pg.set_viewport_size({'width': 390, 'height': 844}); press('pickup'); press('occupied'); pg.wait_for_function("__app.state.meter==='occupied'"); drive(2000); pg.screenshot(path='/tmp/sim_portrait.png')
     for W, H in ((900, 560), (1024, 600), (1180, 820), (1280, 800)):
         pg.set_viewport_size({'width': W, 'height': H}); pg.wait_for_timeout(150); assert no_overlap(parts) == len(parts), (W, H)

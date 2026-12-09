@@ -24,11 +24,19 @@
   </div>
   <div id="results" class="results" hidden></div>
 
-  <!-- 料金メーターの表示 -->
-  <div id="fare" class="fare vacant">
-    <div class="fhead"><span id="fState" class="fstate">空車</span><span id="fPick" class="fpick" hidden>迎車</span></div>
-    <div id="fAmount" class="famount">¥0</div>
-    <div class="fsub"><span id="fDist">0.0km</span><span id="fTime">0:00</span><span id="fNote"></span></div>
+  <!-- 料金の表示と 空車・実車・迎車・支払。スマホでは画面下にまとめ、タブレット横向きでは車載メーターと同じ位置に分けて置く -->
+  <div id="dock" class="dock">
+    <div id="fare" class="fare vacant">
+      <div class="fhead"><span id="fState" class="fstate">空車</span><span id="fPick" class="fpick" hidden>迎車</span></div>
+      <div id="fAmount" class="famount">¥0</div>
+      <div class="fsub"><span id="fDist">0.0km</span><span id="fTime">0:00</span><span id="fNote"></span></div>
+    </div>
+    <div id="meter" class="meter">
+      <button data-m="vacant" class="m-vacant">空　車</button>
+      <button data-m="occupied" class="m-occupied">実　車</button>
+      <button data-m="pay" class="m-pay">支　払</button>
+      <button data-m="pickup" class="m-pickup">迎　車</button>
+    </div>
   </div>
 
   <div id="legend" class="legend">
@@ -40,12 +48,6 @@
   </div>
 
   <div class="zoom"><button id="zin">＋</button><span id="scale">–</span><button id="zout">－</button></div>
-  <div id="meter" class="meter">
-    <button data-m="vacant" class="m-vacant">空　車</button>
-    <button data-m="occupied" class="m-occupied">実　車</button>
-    <button data-m="pay" class="m-pay">支　払</button>
-    <button data-m="pickup" class="m-pickup">迎　車</button>
-  </div>
   <button id="btnFollow" class="fab follow on"><span>➤</span><small>追跡中</small></button>
 </div>
 
