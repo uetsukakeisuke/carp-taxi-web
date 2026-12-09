@@ -114,3 +114,25 @@ console.log('logic: cloud demand tests passed');
   assert.ok(Math.abs(L.fareToNext(start()) - 1200) < 1e-9); assert.ok(Math.abs(L.fareToNext(drive(start(), 1300)) - 131) < 3);
 }
 console.log('logic: fare tests passed');
+// ---- 営業日報と営業分析 ----
+{
+  const at = (y, mo, d, h, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
+  const ride = (start, mins, fare, pickup, lat = 34.70, lng = 135.50) => ({ start: { t: start, lat, lng, address: '乗車地' }, end: { t: start + mins * 60000, lat: lat + 0.01, lng, address: '降車地, 1F' }, fare, fareMeter: fare - (pickup ? 400 : 0), pickup, category: pickup ? 'app' : 'street', meterDist: 2000, runSec: mins * 60 });
+  const trips = [ride(at(2026, 12, 8, 9), 10, 1200, false), ride(at(2026, 12, 8, 12, 30), 15, 2400, true), ride(at(2026, 12, 8, 23, 50), 20, 1800, false, 34.7001, 135.5001),
+                 ride(at(2026, 12, 9, 1, 30), 10, 3000, true, 34.75, 135.55), ride(at(2026, 12, 9, 13), 5, 600, false), { start: { t: at(2026, 12, 9, 14), lat: 34.7, lng: 135.5 }, end: null }];
+  // 営業日の区切り：0 時なら 1:30 の乗車は 9 日、4 時にすると前日（8 日）の営業に入る
+  assert.equal(L.dayKey(at(2026, 12, 9, 1, 30)), '2026-12-09'); assert.equal(L.dayKey(at(2026, 12, 9, 1, 30), 4), '2026-12-08'); assert.equal(L.dayKey(at(2026, 12, 9, 4), 4), '2026-12-09');
+  assert.equal(L.dayLabel('2026-12-08'), '12月8日（火）'); assert.equal(L.shiftDay('2026-12-31', 1), '2027-01-01'); assert.equal(L.shiftDay('2026-03-01', -1), '2026-02-28');
+  const d8 = L.filterTrips(trips, { from: '2026-12-08', to: '2026-12-08' }); assert.equal(d8.length, 3);
+  const s = L.summarize(d8); assert.deepEqual([s.count, s.sales, s.street.count, s.street.sales, s.app.count, s.app.sales, s.dist], [3, 5400, 2, 3000, 1, 2400, 6000]);
+  const s4 = L.summarize(L.filterTrips(trips, { from: '2026-12-08', to: '2026-12-08', startHour: 4 })); assert.deepEqual([s4.count, s4.sales], [4, 8400]);   // 深夜 1:30 の乗車が前日の営業に入る
+  assert.equal(L.filterTrips(trips).length, 5);                                              // 降車が無い（記録途中の）ものは数えない
+  assert.equal(L.filterTrips(trips, { dow: 2 }).length, 3); assert.equal(L.filterTrips(trips, { band: 'noon' }).length, 2); assert.equal(L.filterTrips(trips, { category: 'app' }).length, 2);
+  assert.equal(L.filterTrips(trips, { dow: 3, band: 'late', category: 'app' }).length, 1);
+  assert.equal(L.rideCategory({ pickup: true }), 'app'); assert.equal(L.rideCategory({}), 'street');
+  const h = L.heatCells(L.filterTrips(trips)); assert.equal(h.length, 2); assert.deepEqual([h[0].n, h[0].pct, h[0].sales, h[1].n, h[1].pct], [4, 100, 6000, 1, 25]);
+  const by = L.salesBy(L.filterTrips(trips)); assert.deepEqual([by.hour[9].sales, by.hour[12].sales, by.hour[1].count, by.dow[2].sales, by.dow[3].sales], [1200, 2400, 1, 5400, 3600]);
+  const csv = L.reportCsv(d8).split('\n'); assert.equal(csv.length, 4); assert.equal(csv[0], '営業日,乗車時刻,降車時刻,乗車場所,降車場所,走行距離km,運賃,迎車料金,合計,乗車区分');
+  assert.equal(csv[2], '2026-12-08,12:30,12:45,乗車地,"降車地, 1F",2.00,2000,400,2400,アプリ');
+}
+console.log('logic: report tests passed');

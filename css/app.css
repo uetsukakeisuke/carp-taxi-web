@@ -147,3 +147,20 @@ body.navi .fare .famount{font-size:26px}body.navi .fare .fsub{display:none}body.
   .speed{left:464px;top:calc(12px + env(safe-area-inset-top));bottom:auto;width:84px;height:84px}.speed b{font-size:30px}
   .navside{right:206px;top:calc(12px + env(safe-area-inset-top))}
 }
+
+/* ===== 営業日報・営業分析マップ ===== */
+.sheet h3{font-size:15px;margin:14px 0 6px}
+.daynav{display:flex;align-items:center;justify-content:space-between;margin:2px 0 10px}
+.daynav button{background:#eee;border-radius:10px;width:44px;height:38px;font-size:16px}.daynav b{font-size:18px}
+.kpi{display:flex;gap:10px;margin:6px 0}
+.kpi>div{flex:1;background:#f4f5f7;border-radius:12px;padding:8px 12px}
+.kpi small{display:block;color:#666;font-size:12px}.kpi b{font-size:26px;font-variant-numeric:tabular-nums}
+.kpi.sub b{font-size:16px}
+.catrow{display:flex;justify-content:space-between;align-items:baseline;font-size:14px;margin-top:8px}.catrow b{font-size:17px;font-variant-numeric:tabular-nums}
+.catbar{height:9px;border-radius:999px;background:#e9eaee;overflow:hidden;margin-top:4px}.catbar i{display:block;height:100%;border-radius:999px}
+.tag{display:inline-block;color:#fff;border-radius:999px;font-size:11px;font-weight:700;padding:2px 9px;vertical-align:middle}
+.sheet .tags{margin:8px 0}
+.row.sel select{flex:1;min-width:0;font-size:15px;padding:9px 8px;border:1.5px solid #bbb;border-radius:10px;background:#fff}
+.dots{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:#555;margin:8px 0}
+.dots i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.sheet details{margin-top:12px;font-size:14px}.sheet summary{font-weight:700;padding:6px 0;cursor:pointer}

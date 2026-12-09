@@ -273,3 +273,62 @@ export const fareTotal = (f, c = FARE) => fareMeter(f, c) + (f.pickup ? c.pickup
 // 次の加算までの残り（m 換算）
 export const fareToNext = (f, c = FARE) => f.eff <= c.baseDist ? c.baseDist - f.eff : c.unitDist - ((f.eff - c.baseDist) % c.unitDist);
 export const yen = n => '¥' + Math.round(n).toLocaleString('ja-JP');
+
+// ---- 営業日報と営業分析 ----
+const p2 = n => String(n).padStart(2, '0');
+// 営業日：日付をまたぐ勤務を 1 日にまとめられるよう、区切りの時刻（startHour）より前は前日ぶんに数える。
+export function dayKey(t, startHour = 0) {
+  const d = new Date(t - startHour * 3600000);
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+}
+export const dayLabel = key => { const [y, m, d] = key.split('-').map(Number); return `${m}月${d}日（${DOW[new Date(y, m - 1, d).getDay()][0]}）`; };
+export function shiftDay(key, n) { const [y, m, d] = key.split('-').map(Number); const x = new Date(y, m - 1, d + n); return `${x.getFullYear()}-${p2(x.getMonth() + 1)}-${p2(x.getDate())}`; }
+// 乗車区分：迎車を押した乗車＝アプリ配車、押していない乗車＝手上げ
+export const rideCategory = t => (t.category === 'app' || t.pickup) ? 'app' : 'street';
+export const CATEGORY = { street: { label: '手上げ', color: '#2f5fe0' }, app: { label: 'アプリ', color: '#f08c2e' } };
+export function summarize(trips) {
+  const s = { count: 0, sales: 0, dist: 0, runSec: 0, street: { count: 0, sales: 0 }, app: { count: 0, sales: 0 } };
+  for (const t of trips) {
+    const c = s[rideCategory(t)], fare = t.fare || 0;
+    s.count++; s.sales += fare; c.count++; c.sales += fare;
+    s.dist += t.meterDist ?? t.dist ?? 0; s.runSec += t.runSec ?? (t.end && t.start ? (t.end.t - t.start.t) / 1000 : 0);
+  }
+  return s;
+}
+// 期間（営業日 from〜to）、曜日、時間帯（乗車時刻の時）、乗車区分で絞り込む。指定のない条件は無視する。
+export function filterTrips(trips, { from, to, dow, band, category, startHour = 0 } = {}) {
+  return trips.filter(t => {
+    if (!t.start || !t.end) return false;
+    const key = dayKey(t.start.t, startHour), d = new Date(t.start.t);
+    if (from && key < from) return false;
+    if (to && key > to) return false;
+    if (dow != null && dow !== '' && d.getDay() !== +dow) return false;
+    if (band) { const b = BANDS.find(x => x.key === band); if (b && !(d.getHours() >= b.from && d.getHours() < b.to)) return false; }
+    if (category && rideCategory(t) !== category) return false;
+    return true;
+  });
+}
+// 乗車地点のヒートマップ用：約 200m のマス目ごとに件数と売上をまとめ、最多のマスを 100 とした濃さを付ける。
+export function heatCells(trips, cell = 0.002) {
+  const m = new Map();
+  for (const t of trips) {
+    const k = `${Math.round(t.start.lat / cell)}:${Math.round(t.start.lng / cell)}`;
+    const c = m.get(k) || { lat: 0, lng: 0, n: 0, sales: 0 };
+    c.lat += t.start.lat; c.lng += t.start.lng; c.n++; c.sales += t.fare || 0; m.set(k, c);
+  }
+  const list = [...m.values()].map(c => ({ ...c, lat: c.lat / c.n, lng: c.lng / c.n }));
+  const top = list.reduce((x, c) => Math.max(x, c.n), 1);
+  return list.map(c => ({ ...c, pct: Math.round(c.n / top * 100) })).sort((a, b) => b.n - a.n);
+}
+// 時間帯別・曜日別の売上（どの時間帯・曜日で売上を上げやすいかを見る）
+export function salesBy(trips) {
+  const hour = Array.from({ length: 24 }, () => ({ count: 0, sales: 0 })), dow = Array.from({ length: 7 }, () => ({ count: 0, sales: 0 }));
+  for (const t of trips) { const d = new Date(t.start.t); for (const x of [hour[d.getHours()], dow[d.getDay()]]) { x.count++; x.sales += t.fare || 0; } }
+  return { hour, dow };
+}
+export function reportCsv(trips, startHour = 0) {
+  const q = v => /[",\n]/.test(String(v ?? '')) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? '');
+  const tm = t => { const d = new Date(t); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+  const rows = trips.map(t => [dayKey(t.start.t, startHour), tm(t.start.t), tm(t.end.t), t.start.address, t.end.address, ((t.meterDist ?? t.dist ?? 0) / 1000).toFixed(2), t.fareMeter ?? t.fare ?? 0, (t.fare ?? 0) - (t.fareMeter ?? t.fare ?? 0), t.fare ?? 0, CATEGORY[rideCategory(t)].label]);
+  return [['営業日', '乗車時刻', '降車時刻', '乗車場所', '降車場所', '走行距離km', '運賃', '迎車料金', '合計', '乗車区分'], ...rows].map(r => r.map(q).join(',')).join('\n');
+}

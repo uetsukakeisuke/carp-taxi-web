@@ -150,14 +150,46 @@ with sync_playwright() as p:
     assert q.locator('#dialogBox [data-v]').count() == 0 and q.locator('#rAge').count() == 0                                   # 上客・危険客の項目は有料版にも無い
     q.click('#dialogBox [data-a=ok]'); rec = json.loads(q.evaluate('JSON.stringify(__app.state.records)')); assert len(rec) == 1 and set(rec[0]) == {'id', 'time', 'lat', 'lng', 'address', 'memo', 'type', 'createdAt', 'dow'}, rec
     q.click('#btnMenu'); items = [e.get_attribute('data-a') for e in q.locator('#sheet .menu [data-a]').element_handles()]; print('pro menu:', items)
-    assert items == ['trips', 'explore', 'stats', 'legend', 'ic', 'traffic', 'fare', 'set'], items
+    assert items == ['report', 'analysis', 'trips', 'explore', 'stats', 'legend', 'ic', 'traffic', 'fare', 'set'], items
     q.click('#sheet [data-a=explore]'); q.wait_for_selector('#sheet .routebox'); assert keys and keys[-1] == 'OPERATOR_KEY', keys; q.click('#sheet [data-a=x]')
     for a in ('stats', 'ic', 'set'):
         q.click('#btnMenu'); q.click(f'#sheet [data-a={a}]'); q.wait_for_timeout(200)
         if a == 'stats': q.click('#sheet [data-a=x]')
         if a == 'set': assert q.locator('#dialogBox [data-k=icEdit]').count() == 1 and q.locator('#dialogBox [data-a=key]').count() == 0; q.click('#dialogBox [data-a=close]')
     assert no_overlap_page(q, ['[data-m=vacant]', '[data-m=occupied]', '[data-m=pay]', '[data-m=pickup]', '#btnFollow', '#legend', '.zoom', '.search', '#btnMenu', '#fare']) == 10
+    # 12) 営業日報と営業分析マップ：手上げ 1 件（¥600）とアプリ配車 1 件（¥1,200）を走ってから集計を見る
+    def ride(pickup, meters, x0):
+        if pickup: q.click('#meter [data-m=pickup]')
+        q.click('#meter [data-m=occupied]'); q.wait_for_function("__app.state.meter==='occupied'")
+        q.evaluate('''([x0, meters, per, lat, lng]) => { const t0 = Math.max(Date.now(), __app.state.fare.lastT || 0);
+            for (let s = 1; s <= meters / 10; s++) __app.onPos({ lat, lng: lng + (x0 + s * 10) / per, acc: 5, spd: 10, hdg: 90, t: t0 + s * 1000 }); }''', [x0, meters, PER_DEG, START[0], START[1]])
+        q.click('#meter [data-m=pay]'); q.wait_for_function("__app.state.meter==='pay'"); q.click('#meter [data-m=vacant]'); q.wait_for_function("__app.state.meter==='vacant'"); q.wait_for_timeout(250)
+    ride(False, 500, 0); ride(True, 1500, 0)
+    q.click('#btnMenu'); q.click('#sheet [data-a=report]'); q.wait_for_selector('#sheet .kpi'); rp = q.inner_text('#sheet'); print('report:', ' | '.join(l for l in rp.split('\n') if l.strip())[:330])
+    assert '¥1,800' in rp and '2 件' in rp and '手上げ（1件）' in rp and 'アプリ（1件）' in rp and '¥600' in rp and '¥1,200' in rp and '¥900' in rp, rp
+    q.screenshot(path='/tmp/sim_report.png')
+    q.click('#sheet [data-a=prev]'); q.wait_for_function("document.querySelector('#sheet').innerText.includes('この日の乗車記録はありません')"); assert '¥0' in q.inner_text('#sheet .kpi')
+    q.click('#sheet [data-a=next]'); q.wait_for_function("document.querySelector('#sheet').innerText.includes('¥1,800')")
+    q.click('#sheet [data-a=map]'); q.wait_for_function("document.querySelector('#sheet h2').innerText.includes('営業分析マップ')")
+    live = lambda: q.evaluate("(() => { const o = __ov.filter(o => o.map); return { lines: o.filter(v => v.o.path && v.o.strokeOpacity === .85).map(v => v.o.strokeColor).sort(), heat: o.filter(v => v.o.radius === 130).length, price: o.filter(v => v.o.icon && v.o.icon.url && decodeURIComponent(v.o.icon.url).includes('¥')).length }; })()")
+    a = live(); print('analysis overlays:', a); assert a == {'lines': ['#2f5fe0', '#f08c2e'], 'heat': 0, 'price': 2}, a      # 手上げ＝青、アプリ＝オレンジ、売上ラベル 2 件
+    assert '¥1,800' in q.inner_text('#sheet .kpi'); q.screenshot(path='/tmp/sim_analysis.png')
+    q.click('#sheet [data-v=heat]'); q.wait_for_timeout(250); assert live()['heat'] == 2                                         # 乗車地点は 500m 離れた 2 か所 → 2 マス
+    q.click('#sheet [data-v=routes]'); q.wait_for_timeout(250); a = live(); assert a['lines'] == [] and a['price'] == 0 and a['heat'] == 2, a
+    q.click('#sheet [data-v=d7]'); q.wait_for_timeout(250); assert '直近7日間' in q.inner_text('#sheet .kpi') and '2 件' in q.inner_text('#sheet .kpi')
+    other = (time.localtime().tm_wday + 2) % 7                                                                                   # 今日ではない曜日（JS の曜日番号）
+    q.select_option('#anaDow', str(other)); q.wait_for_timeout(250); assert '0 件' in q.inner_text('#sheet .kpi') and live()['heat'] == 0
+    q.select_option('#anaDow', ''); q.wait_for_timeout(250); assert '2 件' in q.inner_text('#sheet .kpi')
+    q.click('#sheet [data-a=x]'); q.wait_for_timeout(200); a = live(); assert a == {'lines': [], 'heat': 0, 'price': 0}, a          # 閉じたら地図から消える
+    q.set_viewport_size({'width': 1180, 'height': 820}); q.click('#btnMenu'); q.click('#sheet [data-a=analysis]'); q.wait_for_selector('#sheet .kpi'); q.click('#sheet [data-v=routes]'); q.wait_for_timeout(250)
+    assert no_overlap_page(q, ['#sheet', '#fare', '[data-m=vacant]', '[data-m=pay]', '#btnMenu']) == 5; q.screenshot(path='/tmp/sim_analysis_land.png'); q.click('#sheet [data-a=x]')
     c2.close(); print('pro edition OK')
+    # 13) 課金ができるまでの仮の切り替え：?edition=pro で有料版、?edition=free で無料版に戻る
+    c3 = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    e = c3.new_page(); e.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
+    e.goto(URL + '?edition=pro'); e.wait_for_function('window.__map'); assert e.evaluate('[__app.edition, location.search]') == ['pro', '']
+    e.goto(URL); e.wait_for_function('window.__map'); assert e.evaluate('__app.edition') == 'pro'
+    e.goto(URL + '?edition=free'); e.wait_for_function('window.__map'); assert e.evaluate('__app.edition') == 'free'; c3.close(); print('edition switch OK')
     b.close()
 
 fb = [u for u in requests if 'firebase' in u or 'firebasedatabase' in u]

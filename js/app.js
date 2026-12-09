@@ -20,10 +20,13 @@ const db = (() => { // 走行ルートは容量が大きいので IndexedDB に�
   return { put: (s, v) => tx(s, 'readwrite', o => o.put(v)), all: s => tx(s, 'readonly', o => o.getAll()), del: (s, id) => tx(s, 'readwrite', o => o.delete(id)) };
 })();
 
-const cfg = Object.assign({ key: '', mapId: '', avoidTolls: false, avoidHighways: false, voice: true, legend: true, ic: false, traffic: false, icEdit: false }, ls.get('cfg', {}));
+const cfg = Object.assign({ key: '', mapId: '', avoidTolls: false, avoidHighways: false, voice: true, legend: true, ic: false, traffic: false, icEdit: false, dayStart: 0 }, ls.get('cfg', {}));
 const saveCfg = () => ls.set('cfg', cfg);
 // 一般向け（無料版）では、配車記録・探索ナビ・高速 IC ハイライトなどドライバー向けの機能を出さない
-const PRO = EDITION === 'pro';
+// 課金の仕組みができるまでの仮の方法として、URL に ?edition=pro を付けて開くと有料版の機能が使える（?edition=free で戻る）。
+const askedEdition = new URLSearchParams(location.search).get('edition');
+if (askedEdition === 'pro' || askedEdition === 'free') ls.set('edition', askedEdition);
+const PRO = (ls.get('edition', null) || EDITION) === 'pro';
 const mapsKey = () => MAPS_KEY || cfg.key;
 let records = ls.get('records', []);
 const saveRecords = () => ls.set('records', records);
@@ -91,6 +94,7 @@ function loadMaps(key) {
 function applySetupLink() {
   const q = new URLSearchParams(location.search); let changed = false;
   const v = (q.get('key') || '').trim(); if (v) { cfg.key = v; changed = true; }
+  if (q.has('edition')) changed = true;
   if (changed) { saveCfg(); history.replaceState(null, '', location.pathname); }
 }
 async function boot() {
@@ -505,6 +509,75 @@ async function drawIc() {
   }
 }
 
+// ============ 営業日報と営業分析マップ（有料版） ============
+// 乗車記録（走行ルート・運賃・乗車区分）から自動で集計する。入力の手間は増やさない。
+const allTrips = async () => (await db.all('trips')).filter(t => t.start && t.end).sort((a, b) => a.start.t - b.start.t);
+const catTag = t => { const c = L.CATEGORY[L.rideCategory(t)]; return `<span class="tag" style="background:${c.color}">${c.label}</span>`; };
+const catBars = s => ['street', 'app'].map(k => `<div class="catrow"><span>${L.CATEGORY[k].label}（${s[k].count}件）</span><b>${L.yen(s[k].sales)}</b></div><div class="catbar"><i style="width:${s.sales ? s[k].sales / s.sales * 100 : 0}%;background:${L.CATEGORY[k].color}"></i></div>`).join('');
+async function showReport(day = L.dayKey(Date.now(), cfg.dayStart)) {
+  const list = L.filterTrips(await allTrips(), { from: day, to: day, startHour: cfg.dayStart }), s = L.summarize(list);
+  sheet('営業日報', `<div class="daynav"><button data-a="prev">◀</button><b>${L.dayLabel(day)}</b><button data-a="next">▶</button></div>
+    <div class="kpi"><div><small>売上</small><b>${L.yen(s.sales)}</b></div><div><small>乗車件数</small><b>${s.count} 件</b></div></div>
+    <div class="kpi sub"><div><small>実車距離</small><b>${(s.dist / 1000).toFixed(1)}km</b></div><div><small>実車時間</small><b>${s.runSec ? L.fmtDur(s.runSec) : '0分'}</b></div><div><small>1件あたり</small><b>${L.yen(s.count ? s.sales / s.count : 0)}</b></div></div>
+    <h3>乗車区分別売上</h3>${catBars(s)}
+    <h3>乗車の一覧</h3>${list.length ? `<div class="list">${list.map(t => `<button data-a="open" data-id="${t.id}"><b>${hm(t.start.t)} → ${hm(t.end.t)}　${L.yen(t.fare || 0)}　${catTag(t)}</b><small>${esc(t.start.address)} → ${esc(t.end.address)}　${L.fmtDist(t.meterDist ?? t.dist ?? 0)}</small></button>`).join('')}</div>` : '<p>この日の乗車記録はありません。</p>'}
+    <div class="row"><button class="btn blue" data-a="map">🗺 地図で見る</button><button class="btn" data-a="csv">CSV で保存</button></div>`, {
+    prev() { showReport(L.shiftDay(day, -1)); }, next() { showReport(L.shiftDay(day, 1)); },
+    open(b) { showTrip(list.find(t => t.id === b.dataset.id)); },
+    map() { showAnalysis({ range: 'day', from: day, to: day }); },
+    csv() { download(`eigyo_nippo_${day}.csv`, '﻿' + L.reportCsv(list, cfg.dayStart), 'text/csv'); },
+  });
+}
+let anaOverlays = [];
+const ana = { range: 'today', from: null, to: null, dow: '', band: '', routes: true, heat: false };
+function clearAnalysis() { anaOverlays.forEach(o => o.setMap(null)); anaOverlays = []; }
+const priceIcon = text => {
+  const w = 16 + text.length * 9, h = 24;
+  return { url: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect x="1" y="1" width="${w - 2}" height="${h - 2}" rx="7" fill="#fff" stroke="#c9ccd3"/><text x="${w / 2}" y="17" text-anchor="middle" font-size="13" font-weight="700" fill="#222" font-family="sans-serif">${text}</text></svg>`), scaledSize: new G.Size(w, h), anchor: new G.Point(w / 2, h / 2) };
+};
+async function showAnalysis(preset) {
+  if (preset) Object.assign(ana, preset);
+  const today = L.dayKey(Date.now(), cfg.dayStart);
+  const [from, to] = { today: [today, today], d7: [L.shiftDay(today, -6), today], d30: [L.shiftDay(today, -29), today], all: [null, null], day: [ana.from, ana.to] }[ana.range];
+  const list = L.filterTrips(await allTrips(), { from, to, dow: ana.dow, band: ana.band, startHour: cfg.dayStart }), s = L.summarize(list), by = L.salesBy(list);
+  closeSheet(); clearAnalysis(); clearPin();
+  // 地図：乗車地点（緑）・降車地点（赤）・実車時のルート（手上げ＝青、アプリ＝オレンジ）・各乗車の売上・乗車地点のヒートマップ
+  const bd = new G.LatLngBounds(), add = o => (anaOverlays.push(o), o);
+  if (ana.heat) for (const c of L.heatCells(list)) add(new G.Circle({ map, center: c, radius: 130, strokeWeight: 0, fillColor: '#e53935', fillOpacity: .16 + .5 * c.pct / 100, clickable: false, zIndex: 1 }));
+  const dot = (pos, color) => add(new G.Marker({ map, position: pos, zIndex: 30, icon: { path: G.SymbolPath.CIRCLE, scale: 7, fillColor: color, fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2 } }));
+  for (const t of list) {
+    const c = L.CATEGORY[L.rideCategory(t)], open = () => showRide(t);
+    if (ana.routes && t.pts?.length > 1) add(new G.Polyline({ map, path: t.pts, strokeColor: c.color, strokeWeight: 5, strokeOpacity: .85, zIndex: 20 }));
+    dot(t.start, '#3d8b4f').addListener('click', open); dot(t.end, '#d9534f').addListener('click', open);
+    if (ana.routes && list.length <= 60) add(new G.Marker({ map, position: t.pts?.[Math.floor((t.pts.length || 1) / 2)] || t.start, icon: priceIcon(L.yen(t.fare || 0)), zIndex: 40 })).addListener('click', open);
+    bd.extend(t.start); bd.extend(t.end);
+  }
+  if (list.length) { follow = false; setFollowUi(); map.fitBounds(bd, viewPad(420)); }
+  const tag = (a, v, label, on) => `<button data-a="${a}" data-v="${v}" class="${on ? 'on' : ''}">${label}</button>`;
+  const maxH = Math.max(1, ...by.hour.map(x => x.sales)), maxD = Math.max(1, ...by.dow.map(x => x.sales));
+  const el = sheet('営業分析マップ', `<div class="kpi"><div><small>${ana.range === 'day' ? L.dayLabel(ana.from) : { today: '本日', d7: '直近7日間', d30: '直近30日間', all: '全期間' }[ana.range]}の売上</small><b>${L.yen(s.sales)}</b></div><div><small>乗車件数</small><b>${s.count} 件</b></div></div>
+    <div class="tags">${tag('range', 'today', '今日', ana.range === 'today')}${tag('range', 'd7', '7日間', ana.range === 'd7')}${tag('range', 'd30', '30日間', ana.range === 'd30')}${tag('range', 'all', 'すべて', ana.range === 'all')}</div>
+    <div class="row sel"><select id="anaDow"><option value="">全曜日</option>${L.DOW.map((d, i) => `<option value="${i}" ${String(i) === String(ana.dow) ? 'selected' : ''}>${d}</option>`).join('')}</select>
+      <select id="anaBand"><option value="">全時間帯</option>${L.BANDS.map(b => `<option value="${b.key}" ${b.key === ana.band ? 'selected' : ''}>${b.label}（${b.from}〜${b.to}時）</option>`).join('')}</select></div>
+    <div class="tags">${tag('toggle', 'routes', 'ルートと売上', ana.routes)}${tag('toggle', 'heat', '乗車地点のヒートマップ', ana.heat)}</div>
+    <div class="dots"><span><i style="background:${L.CATEGORY.street.color}"></i>手上げ</span><span><i style="background:${L.CATEGORY.app.color}"></i>アプリ</span><span><i style="background:#3d8b4f"></i>乗車</span><span><i style="background:#d9534f"></i>降車</span></div>
+    <h3>乗車区分別売上</h3>${catBars(s)}
+    <details><summary>時間帯別・曜日別の売上</summary>
+      <div class="bars">${by.hour.map((x, h) => `<div style="height:${x.sales / maxH * 100}%;background:#2f5fe0" title="${h}時 ${L.yen(x.sales)}"><span>${h % 3 === 0 ? h : ''}</span></div>`).join('')}</div><br>
+      <div class="bars" style="height:70px">${by.dow.map((x, d) => `<div style="height:${x.sales / maxD * 100}%;background:#f08c2e" title="${L.yen(x.sales)}"><span>${L.DOW[d][0]}</span></div>`).join('')}</div><br></details>
+    ${list.length ? '' : '<p style="color:#666">この条件に当てはまる乗車記録はありません。</p>'}`, {
+    range(b) { showAnalysis({ range: b.dataset.v }); },
+    toggle(b) { showAnalysis({ [b.dataset.v]: !ana[b.dataset.v] }); },
+  }, clearAnalysis, true);
+  el.querySelector('#anaDow').onchange = e => showAnalysis({ dow: e.target.value });
+  el.querySelector('#anaBand').onchange = e => showAnalysis({ band: e.target.value });
+}
+function showRide(t) { // 分析マップ上の 1 件
+  dialog(`<h2>${md(t.start.t)} ${hm(t.start.t)} → ${hm(t.end.t)}</h2><p><b style="font-size:24px">${L.yen(t.fare || 0)}</b>　${catTag(t)}</p>
+    <p>乗車：${esc(t.start.address)}<br>降車：${esc(t.end.address)}</p><p>${L.fmtDist(t.meterDist ?? t.dist ?? 0)}・${L.fmtDur((t.end.t - t.start.t) / 1000)}</p>
+    <div class="actions"><button class="txt" data-a="close">閉じる</button><button class="btn blue" style="flex:none" data-a="open">走行ルートを見る</button></div>`, { open() { closeDialog(); showTrip(t); } });
+}
+
 // ============ メニューと各画面 ============
 function showStats() {
   const byH = Array(24).fill(0), byD = Array(7).fill(0);
@@ -526,17 +599,20 @@ function showStats() {
 function showSettings() {
   const chk = (k, t) => `<button data-a="t" data-k="${k}" class="${cfg[k] ? 'on' : ''}">${t}</button>`;
   dialog(`<h2>設定</h2><div class="tags">${chk('voice', '音声案内')}${chk('avoidTolls', '有料道路を使わない')}${chk('avoidHighways', '高速を使わない')}${PRO ? chk('icEdit', 'IC の位置を調整する') : ''}</div>
-    ${PRO ? '<p style="font-size:13px;color:#666">「IC の位置を調整する」をオンにすると、高速 IC のラベルをドラッグして正しい位置に直せます。</p>' : ''}
+    ${PRO ? `<p style="font-size:13px;color:#666">「IC の位置を調整する」をオンにすると、高速 IC のラベルをドラッグして正しい位置に直せます。</p>
+    <label>営業日の区切り（この時刻より前の乗車は、前日の営業日報に入れる）</label><select id="sDay">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(h => `<option value="${h}" ${h === cfg.dayStart ? 'selected' : ''}>${h}時</option>`).join('')}</select>` : ''}
     <div class="actions">${MAPS_KEY ? '' : '<button class="txt" data-a="key">API キーを変更</button>'}<button class="txt" data-a="close">閉じる</button></div>`, {
     t(b) { cfg[b.dataset.k] = !cfg[b.dataset.k]; saveCfg(); if (b.dataset.k === 'icEdit') drawIc(); showSettings(); },
     key() { showSetup(); },
   });
+  if ($('#sDay')) $('#sDay').onchange = e => { cfg.dayStart = +e.target.value; saveCfg(); };
 }
 function showMenu() {
   const item = (a, ic, t, sub = '') => `<button data-a="${a}"><span>${ic}</span><span>${t}${sub ? `<small>${sub}</small>` : ''}</span></button>`;
   const go = f => () => { closeSheet(); f(); };
-  sheet('メニュー', `<div class="menu">${item('trips', '🧾', '乗車記録', '走行ルートと料金')}${PRO ? item('explore', '🧭', '探索ナビ', '配車記録から巡回ルートを作成') + item('stats', '📊', '配車統計') : ''}
+  sheet('メニュー', `<div class="menu">${PRO ? item('report', '📒', '営業日報', '売上と乗車件数を自動集計') + item('analysis', '🗺', '営業分析マップ', '売上の出やすい場所・曜日・時間帯') : ''}${item('trips', '🧾', '乗車記録', '走行ルートと料金')}${PRO ? item('explore', '🧭', '探索ナビ', '配車記録から巡回ルートを作成') + item('stats', '📊', '配車統計') : ''}
     ${PRO ? item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`) + item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`) : ''}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${item('set', '🔧', '設定')}</div>`, {
+    report: go(() => showReport()), analysis: go(() => showAnalysis()),
     explore: go(openExplore), trips: go(showTripList), stats: go(showStats), set: go(showSettings),
     fare: go(() => { const c = L.FARE; dialog(`<h2>料金のしくみ</h2><p>初乗り <b>${c.baseDist / 1000}km まで ${L.yen(c.base)}</b></p><p>以降 <b>${c.unitDist}m ごとに ${L.yen(c.unit)}</b></p><p>時速 ${c.slowKmh}km 以下のときは <b>${Math.floor(c.slowSec / 60)}分${c.slowSec % 60}秒ごとに ${L.yen(c.unit)}</b>（時間距離併用制）</p><p>迎車 <b>${L.yen(c.pickup)}</b>（1 回の乗車につき 1 度だけ）</p><p style="font-size:13px;color:#666">このアプリの料金はシミュレーションです。実際の運賃は車載メーターの表示に従います。</p><div class="actions"><button class="txt" data-a="close">閉じる</button></div>`); }),
     legend: go(() => { cfg.legend = !cfg.legend; saveCfg(); renderRecords(); }),
@@ -579,5 +655,5 @@ function initUi() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') meterTick(); else saveActive(); });
   setFollowUi(); updateScale();
 }
-window.__app = { edition: EDITION, get state() { return { trip, nav, records, me, meter, fare, total: L.fareTotal(fare) }; }, onPos: p => onPos(p), cfg };
+window.__app = { edition: PRO ? 'pro' : 'free', get state() { return { trip, nav, records, me, meter, fare, total: L.fareTotal(fare) }; }, onPos: p => onPos(p), cfg };
 boot();
