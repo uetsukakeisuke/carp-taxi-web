@@ -78,6 +78,26 @@ with sync_playwright() as p:
     pg.click('#pinBar [data-a=rec]'); pg.click('#dialogBox [data-v=vip]'); pg.click('#dialogBox [data-v="遠距離"]'); pg.screenshot(path='/tmp/shot_record.png'); pg.click('#dialogBox [data-a=ok]')
     r=pg.evaluate('JSON.stringify(__app.state.records)'); rec=json.loads(r); assert len(rec)==1 and rec[0]['type']=='vip' and rec[0]['reasons']==['遠距離'] and '福島' in rec[0]['address'], r
     print('record OK:', rec[0]['address'], rec[0]['time'])
+    # 4.5) 地図を動かすと中央に十字が出て、現在地からの距離が分かる。十字からそのままルート検索できる
+    if pg.locator('#pinBar').is_visible(): pg.click('#pinBar [data-a=x]')
+    if 'on' not in pg.get_attribute('#btnFollow', 'class').split(): pg.click('#btnFollow')
+    assert not pg.locator('#cross').is_visible()
+    m0 = pg.evaluate('({lat:__app.state.me.lat,lng:__app.state.me.lng})')
+    pg.evaluate('p=>{__map.h.dragstart();__map.setCenter(p)}', {'lat': m0['lat'] + 0.01, 'lng': m0['lng']})
+    assert pg.locator('#cross').is_visible() and pg.inner_text('#crossDist') == '1.1km', pg.inner_text('#crossDist')
+    assert pg.evaluate("__ov.filter(o=>o.o.strokeColor==='#e53935'&&o.o.zIndex===3&&o.o.strokeWeight===2&&o.map).length") == 1
+    cb = pg.locator('#cross').bounding_box()
+    for sel in ['.search', '#meter', '#btnS', '#btnFollow', '.zoom', '#legend', '#btnMenu', 'label.private', '.top']:
+        if pg.locator(sel).count() and pg.locator(sel).first.is_visible():
+            B = pg.locator(sel).first.bounding_box()
+            assert cb['x'] + cb['width'] <= B['x'] or B['x'] + B['width'] <= cb['x'] or cb['y'] + cb['height'] <= B['y'] or B['y'] + B['height'] <= cb['y'], ('十字と重なり', sel, cb, B)
+    pg.click('#cross'); assert pg.locator('#crossMenu [data-c=route]').is_visible(); pg.screenshot(path='/tmp/main_cross.png')
+    pg.click('#crossMenu [data-c=info]'); pg.wait_for_selector('#pinBar:not([hidden])'); assert not pg.locator('#cross').is_visible(); pg.click('#pinBar [data-a=x]')
+    pg.evaluate('p=>__map.setCenter(p)', {'lat': m0['lat'] + 0.01, 'lng': m0['lng']}); pg.click('#cross'); pg.click('#crossMenu [data-c=route]')
+    pg.wait_for_selector('#sheet [data-a=go]'); assert not pg.locator('#cross').is_visible() and pg.locator('#sheet .alts .alt').count() >= 1; pg.screenshot(path='/tmp/main_route.png')
+    pg.click('#sheet [data-a=x]'); assert pg.locator('#cross').is_visible()
+    pg.click('#cross'); pg.click('#crossMenu [data-c=back]'); assert not pg.locator('#cross').is_visible()
+    assert pg.evaluate("__ov.filter(o=>o.o.strokeColor==='#e53935'&&o.o.zIndex===3&&o.o.strokeWeight===2&&o.map).length") == 0; print('cross OK')
     # 5) 検索 → ルート → ナビ
     ctx.set_geolocation({'latitude':path[0][0],'longitude':path[0][1],'accuracy':8}); pg.wait_for_function('Math.abs(__app.state.me.lng-%f)<1e-6' % path[0][1])
     pg.fill('#q','大阪駅'); pg.press('#q','Enter'); pg.wait_for_selector('#results [data-i]'); pg.click('#results [data-i="0"]')
@@ -148,6 +168,11 @@ with sync_playwright() as p:
     parts=['[data-m=vacant]','[data-m=occupied]','[data-m=pay]','[data-m=pickup]','#btnS','#btnFollow','label.private','#legend','.zoom','.search','.top']
     for W,H in ((900,560),(1024,600),(1180,820),(1280,800)):
         pg.set_viewport_size({'width':W,'height':H}); pg.wait_for_timeout(200); assert no_overlap(parts)==len(parts)
+        if pg.locator('#pinBar').is_visible(): pg.click('#pinBar [data-a=x]')
+        pg.evaluate('()=>{__map.h.dragstart();__map.setCenter({lat:__app.state.me.lat+0.01,lng:__app.state.me.lng})}')   # 横向きでも十字がほかの部品と重ならない
+        assert pg.locator('#cross').is_visible() and no_overlap(parts+['#cross'])==len(parts)+1, (W,H)
+        if W==1180: pg.click('#cross'); pg.screenshot(path='/tmp/main_cross_land.png'); pg.click('#cross')
+        pg.click('#btnFollow'); assert not pg.locator('#cross').is_visible()
         v,o,pa,pk=box('[data-m=vacant]'),box('[data-m=occupied]'),box('[data-m=pay]'),box('[data-m=pickup]')
         assert v['x']>W*0.78 and v['y']<H*0.1 and v['y']<o['y']<pa['y'] and pa['y']+pa['height']>H*0.9, (W,H,v,o,pa)      # 右端に上から 空車・実車・支払
         assert abs((o['y']+o['height']/2)-H/2)<H*0.06 and v['height']>=H*0.14, (W,H,o)                                     # 実車は中央、ボタンは大きく

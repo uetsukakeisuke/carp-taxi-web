@@ -47,6 +47,15 @@
     <button data-m="pickup" class="m-pickup">迎　車</button>
   </div>
   <button id="btnFollow" class="fab follow on"><span>➤</span><small>追跡中</small></button>
+
+  <!-- 地図を動かすと中央に出る十字。現在地からの距離を表示し、押すとその地点へのルート検索などができる -->
+  <button id="cross" class="cross" aria-label="この地点の操作" hidden>＋</button>
+  <div id="crossDist" class="crossdist" hidden></div>
+  <div id="crossMenu" class="crossmenu" hidden>
+    <button data-c="route" class="c-route">ルート<br>検索</button>
+    <button data-c="info" class="c-info">地点<br>情報</button>
+    <button data-c="back" class="c-back">現在地<br>へ</button>
+  </div>
   <button id="btnS" class="fab sos"><span>S</span><small>長押しで発動</small></button>
   <div id="tripBar" class="tripbar" hidden></div>
 </div>

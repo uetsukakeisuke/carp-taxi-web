@@ -5,7 +5,7 @@
     setMap(m) { this.map = m; } setPosition(p) { this.o.position = p; } setIcon() { } setCenter() { } setRadius() { } setPath(p) { this.o.path = p; }
     getPath() { return { push() { } }; } addListener(n, f) { this.h[n] = f; return {}; } setContent() { } open() { } }
   class Map_ { constructor(el, o) { this.o = o; this.h = {}; this.z = o.zoom; this.c = lit(o.center); window.__map = this; }
-    setCenter(p) { this.c = lit(p); } panTo(p) { this.c = lit(p); } getCenter() { return this.c; } getZoom() { return this.z; } setZoom(z) { this.z = z; this.h.zoom_changed?.(); }
+    setCenter(p) { this.c = lit(p); this.h.center_changed?.(); } panTo(p) { this.c = lit(p); this.h.center_changed?.(); } getCenter() { return this.c; } getZoom() { return this.z; } setZoom(z) { this.z = z; this.h.zoom_changed?.(); }
     getHeading() { return 0; } addListener(n, f) { this.h[n] = f; } fitBounds() { } moveCamera(c) { this.cam = c; } }
   window.google = { maps: {
     Map: Map_, Marker: Ov, Circle: Ov, Polyline: Ov, InfoWindow: Ov, TrafficLayer: Ov, LatLng,

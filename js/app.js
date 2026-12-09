@@ -47,11 +47,11 @@ let sheetClose = null;
 function sheet(title, html, handlers = {}, onClose = null, small = false) {
   const s = $('#sheet'); closeSheet();
   s.className = 'sheet' + (small ? ' small' : '');
-  s.innerHTML = `<h2><span>${title}</span><button data-a="x">✕</button></h2>${html}`; s.hidden = false; sheetClose = onClose;
+  s.innerHTML = `<h2><span>${title}</span><button data-a="x">✕</button></h2>${html}`; s.hidden = false; sheetClose = onClose; updateCross();
   s.onclick = e => { const t = e.target.closest('[data-a]'); if (!t) return; if (t.dataset.a === 'x') closeSheet(); else handlers[t.dataset.a]?.(t); };
   return s;
 }
-function closeSheet() { const f = sheetClose; sheetClose = null; $('#sheet').hidden = true; f?.(); }
+function closeSheet() { const f = sheetClose; sheetClose = null; $('#sheet').hidden = true; f?.(); updateCross(); }
 function download(name, data, type = 'text/plain') {
   const a = document.createElement('a'); a.href = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type })); a.download = name;
   document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -128,6 +128,7 @@ function onPos(p) {
   } else { meMarker.setPosition(p); meMarker.setIcon(icon); accCircle.setCenter(p); accCircle.setRadius(Math.min(p.acc || 0, 200)); }
   trackTrip(p); trackSos(p); sendPosition();
   if (nav) navUpdate(p); else if (follow) map.panTo(p);
+  updateCross();
 }
 // ボタンを押した瞬間の、できるだけ正確な位置を取る（精度 15m 以内が出るか最長 6 秒待つ）
 function preciseFix(ms = 6000, want = 15) {
@@ -303,13 +304,34 @@ function showRecord(r) {
   });
 }
 
+// ============ 地図中央の十字：現在地からの距離と、その地点へのルート検索 ============
+let crossLine = null;
+const crossDist = m => m < 1000 ? `${Math.round(m)}m` : `${(m / 1000).toFixed(m < 100000 ? 1 : 0)}km`;
+function updateCross() {
+  if (!map) return;
+  const on = !follow && !nav && !pin && $('#sheet').hidden; // 地図を自分で動かしているときだけ出す
+  $('#cross').hidden = !on; if (!on) $('#crossMenu').hidden = true;
+  const c = on && me ? ll(map.getCenter()) : null;
+  $('#crossDist').hidden = !c;
+  if (!c) return crossLine?.setMap(null);
+  $('#crossDist').textContent = crossDist(L.haversine(me, c));
+  crossLine ||= new G.Polyline({ strokeColor: '#e53935', strokeWeight: 2, strokeOpacity: .9, clickable: false, zIndex: 3 });
+  crossLine.setPath([{ lat: me.lat, lng: me.lng }, c]); crossLine.setMap(map);
+}
+function crossAction(a) {
+  const c = ll(map.getCenter()); $('#crossMenu').hidden = true;
+  if (a === 'route') previewRoute(c, '地図で指定した地点');
+  if (a === 'info') setPin(c);
+  if (a === 'back') { follow = true; setFollowUi(); if (me) map.panTo(me); }
+}
+
 // ============ 検索とピン ============
 let pin = null, pinInfo = null;
-function clearPin() { pin?.setMap(null); pin = null; $('#pinBar').hidden = true; }
+function clearPin() { pin?.setMap(null); pin = null; $('#pinBar').hidden = true; updateCross(); }
 async function setPin(pos, name = '', address = '') {
   clearPin(); closeSheet();
   pin = new G.Marker({ map, position: pos, draggable: true, zIndex: 500 }); // ずれていたらドラッグで直せる
-  pin.addListener('dragend', e => setPin(ll(e.latLng)));
+  pin.addListener('dragend', e => setPin(ll(e.latLng))); updateCross();
   pinInfo = { pos, name, address: address || await revGeo(pos) };
   const bar = $('#pinBar');
   bar.innerHTML = `<h2><span style="font-size:15px">📍 ${esc(pinInfo.name ? pinInfo.name + '　' : '')}<small style="color:#666;font-weight:400">${esc(pinInfo.address)}</small></span><button data-a="x">✕</button></h2>
@@ -394,7 +416,8 @@ async function previewRoute(dest, name = '', origin = null, via = []) {
   const bd = new G.LatLngBounds(); routes[0].path.forEach(p => bd.extend(p)); map.fitBounds(bd, viewPad(320));
   const draw = () => {
     drawRoutes(routes, sel);
-    sheet(esc(name || '目的地'), `<div class="list">${routes.map((r, i) => `<button class="alt ${i === sel ? 'on' : ''}" data-a="sel" data-i="${i}"><b>${i === 0 ? '推奨' : '別ルート' + i}　${L.fmtDur(r.duration)}・${L.fmtDist(r.total)}</b><small>到着 ${hm(Date.now() + r.duration * 1000)}　右左折 ${r.turns}回${r.desc ? '　' + esc(r.desc) + ' 経由' : ''}</small></button>`).join('')}</div>
+    sheet(esc(name || '目的地'), `<div class="alts">${routes.map((r, i) => `<button class="alt ${i === sel ? 'on' : ''}" data-a="sel" data-i="${i}"><small>${i === 0 ? '推奨' : '別ルート' + i}</small><b>${L.fmtDur(r.duration)}</b><small>${L.fmtDist(r.total)}・${hm(Date.now() + r.duration * 1000)}着</small></button>`).join('')}</div>
+      <div class="altnote">右左折 ${routes[sel].turns}回${routes[sel].desc ? '　' + esc(routes[sel].desc) + ' 経由' : ''}</div>
       <div class="tags"><button data-a="toll" class="${cfg.avoidTolls ? 'on' : ''}">有料道路を使わない</button><button data-a="hw" class="${cfg.avoidHighways ? 'on' : ''}">高速を使わない</button></div>
       <div class="row"><button class="btn blue" data-a="go">➤ ナビ開始</button></div>`, {
       sel(b) { sel = +b.dataset.i; keepRoute = true; draw(); },
@@ -409,7 +432,7 @@ let keepRoute = false, nav = null, trafficLayer = null;
 function setTraffic(on) { cfg.traffic = on; saveCfg(); trafficLayer ||= new G.TrafficLayer(); trafficLayer.setMap(on ? map : null); $('#navTraffic').classList.toggle('off', !on); }
 function startNav(route, dest, via = []) {
   drawRoutes([route], 0);
-  nav = { route, dest, via: [...via], idx: 0, off: 0, spoken: new Set(), follow: true, busy: false };
+  nav = { route, dest, via: [...via], idx: 0, off: 0, spoken: new Set(), follow: true, busy: false }; updateCross();
   document.body.classList.add('navi'); $('#nav').hidden = false; $('#navMute').textContent = cfg.voice ? '🔊' : '🔇';
   speak(`ナビを開始します。目的地まで、およそ${L.fmtDur(route.duration)}です。`); wake();
   if (me) navUpdate(me);
@@ -666,7 +689,7 @@ function showMenu() {
     traffic: go(() => setTraffic(!cfg.traffic)),
   });
 }
-function setFollowUi() { $('#btnFollow').classList.toggle('on', follow); $('#btnFollow small').textContent = follow ? '追跡中' : '現在地へ'; }
+function setFollowUi() { $('#btnFollow').classList.toggle('on', follow); $('#btnFollow small').textContent = follow ? '追跡中' : '現在地へ'; updateCross(); }
 function updateScale() {
   const c = map.getCenter(), z = map.getZoom(); if (!c || !Number.isFinite(z)) return;
   const m = 156543.03392 * Math.cos(c.lat() * Math.PI / 180) / 2 ** z * 60, nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000].find(x => x >= m) || 100000;
@@ -691,6 +714,9 @@ function initUi() {
   // 地図
   map.addListener('dragstart', () => { follow = false; setFollowUi(); if (nav) nav.follow = false; $('#results').hidden = true; });
   map.addListener('zoom_changed', updateScale); map.addListener('idle', updateScale);
+  map.addListener('center_changed', () => { $('#crossMenu').hidden = true; updateCross(); });
+  $('#cross').onclick = () => { $('#crossMenu').hidden = !$('#crossMenu').hidden; };
+  $('#crossMenu').onclick = e => { const a = e.target.closest('[data-c]')?.dataset.c; if (a) crossAction(a); };
   map.addListener('click', e => { if (nav) return; const p = ll(e.latLng); if (pickResolve) { const r = pickResolve; pickResolve = null; return r(p); } setPin(p); });
   // S ボタン：1 秒の長押しで発動・解除
   let tm; const bs = $('#btnS');
