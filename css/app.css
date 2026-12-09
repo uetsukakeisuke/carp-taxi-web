@@ -196,3 +196,15 @@ body.navi .fare .famount{font-size:26px}body.navi .fare .fsub{display:none}body.
 .dots{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:#555;margin:8px 0}
 .dots i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:5px;vertical-align:-1px}
 .sheet details{margin-top:12px;font-size:14px}.sheet summary{font-weight:700;padding:6px 0;cursor:pointer}
+
+/* 地図中央の十字と、現在地からの距離 */
+.cross{left:50%;top:50%;width:46px;height:46px;margin:-23px 0 0 -23px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#8c8c8c,#2a2a2a);color:#fff;font-size:26px;line-height:1;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.crossdist{left:50%;top:calc(50% + 27px);transform:translateX(-50%);color:#e53935;font-size:14px;font-weight:800;white-space:nowrap;pointer-events:none;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 3px #fff,0 0 3px #fff}
+.crossmenu{left:50%;top:50%;width:0;height:0;z-index:6!important}
+.crossmenu button{position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#3fa35e,#14592b);color:#fff;font-size:12px;font-weight:700;line-height:1.25;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.c-route{left:0;top:-66px}.c-info{left:-62px;top:-10px}.c-back{left:62px;top:-10px}
+/* ルート検索結果：候補を横に並べて見比べる */
+.alts{display:flex;gap:6px}
+.alts .alt{flex:1;min-width:0;border-radius:12px;padding:8px 4px;text-align:center}
+.alts .alt b{display:block;font-size:21px;line-height:1.2}.alts .alt small{display:block;font-size:12px;color:#555}
+.altnote{font-size:12px;color:#666;margin:6px 2px 0}

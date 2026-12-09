@@ -114,6 +114,22 @@ with sync_playwright() as p:
     assert pg.locator('#pinBar [data-a=rec]').count() == 0 and pg.locator('#pinBar [data-a=nav]').count() == 1; pg.click('#pinBar [data-a=x]')
     pg.click('#btnMenu'); items = [e.get_attribute('data-a') for e in pg.locator('#sheet .menu [data-a]').element_handles()]; print('free menu:', items)
     assert items == ['trips', 'traffic', 'fare', 'set'], items; pg.click('#sheet [data-a=x]')
+    # 7.5) 地図を動かすと中央に十字が出て、現在地からの距離が分かる。十字からそのままルート検索できる
+    if 'on' not in pg.get_attribute('#btnFollow', 'class').split(): pg.click('#btnFollow')
+    assert not pg.locator('#cross').is_visible()                                                    # 現在地を追いかけている間は出ない
+    m0 = pg.evaluate('({lat:__app.state.me.lat,lng:__app.state.me.lng})')
+    pg.evaluate('p=>{__map.h.dragstart();__map.setCenter(p)}', {'lat': m0['lat'] + 0.01, 'lng': m0['lng']})
+    assert pg.locator('#cross').is_visible() and pg.inner_text('#crossDist') == '1.1km', pg.inner_text('#crossDist')
+    pg.evaluate('p=>__map.setCenter(p)', {'lat': m0['lat'] + 0.0002, 'lng': m0['lng']}); assert pg.inner_text('#crossDist') == '22m', pg.inner_text('#crossDist')
+    line = pg.evaluate("__ov.filter(o=>o.o.strokeColor==='#e53935'&&o.map).length"); assert line == 1, line   # 現在地と十字を結ぶ線
+    assert no_overlap(['#cross', '#dock', '.search', '#btnMenu', '#btnFollow', '.zoom']) == 6
+    pg.click('#cross'); assert pg.locator('#crossMenu [data-c=route]').is_visible(); pg.screenshot(path='/tmp/sim_cross.png')
+    pg.click('#crossMenu [data-c=info]'); pg.wait_for_selector('#pinBar:not([hidden])'); assert not pg.locator('#cross').is_visible(); pg.click('#pinBar [data-a=x]')
+    pg.evaluate('p=>__map.setCenter(p)', {'lat': m0['lat'] + 0.01, 'lng': m0['lng']}); pg.click('#cross'); pg.click('#crossMenu [data-c=route]')
+    pg.wait_for_selector('#sheet [data-a=go]'); assert not pg.locator('#cross').is_visible() and pg.locator('#sheet .alts .alt').count() >= 1; pg.screenshot(path='/tmp/sim_route.png')
+    pg.click('#sheet [data-a=x]'); assert pg.locator('#cross').is_visible()
+    pg.click('#cross'); pg.click('#crossMenu [data-c=back]'); assert not pg.locator('#cross').is_visible()
+    assert pg.evaluate("__ov.filter(o=>o.o.strokeColor==='#e53935'&&o.map).length") == 0
     # 8) 検索 → ルート → ナビ（ナビ中も料金とボタンが見える）
     pg.fill('#q', '大阪駅'); pg.press('#q', 'Enter'); pg.wait_for_selector('#results [data-i]'); pg.click('#results [data-i="0"]')
     pg.wait_for_selector('#pinBar:not([hidden])'); pg.click('#pinBar [data-a=nav]'); pg.wait_for_selector('#sheet [data-a=go]'); pg.click('#sheet [data-a=go]'); pg.wait_for_function('!!window.__app.state.nav')
