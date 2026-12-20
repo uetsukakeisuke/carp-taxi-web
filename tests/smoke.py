@@ -226,7 +226,22 @@ with sync_playwright() as p:
     e.wait_for_function("window.__map && __app.edition==='pro'"); assert e.evaluate('[__app.state.meter, __app.state.total]') == ['pickup', 400]
     e.click('#btnMenu'); assert e.locator('#sheet [data-a=report]').count() == 1; e.click('#sheet [data-a=set]'); e.click('#dialogBox [data-v=free]')
     e.wait_for_function("window.__map && __app.edition==='free'"); e.click('#btnMenu'); assert e.locator('#sheet [data-a=report]').count() == 0
-    c3.close(); print('edition switch OK')
+    print('edition switch OK')
+    # 14) 料金の設定：地域を選ぶと料金表が変わる。乗車の途中では変えられない
+    dlg = lambda: (e.click('#sheet [data-a=x]') if e.locator('#sheet').is_visible() else None, e.click('#btnMenu'), e.click('#sheet [data-a=set]'), e.wait_for_selector('#sFare'))
+    assert e.evaluate('__app.state.meter') == 'pickup'; dlg(); assert e.locator('#sFare').is_disabled() and '空車のとき' in e.inner_text('#dialogBox'); e.click('#dialogBox [data-a=close]')
+    e.click('#meter [data-m=vacant]'); e.wait_for_function("__app.state.meter==='vacant'"); dlg(); assert not e.locator('#sFare').is_disabled() and e.input_value('#sFare') == 'osaka'
+    e.select_option('#sFare', 'tokyo'); e.wait_for_function("__app.state.fc.base===500"); assert '1km まで ¥500' in e.inner_text('#sFareBox') and '232m' in e.inner_text('#sFareBox')
+    e.fill('#sFareBox [data-fk=pickup]', '500'); e.dispatch_event('#sFareBox [data-fk=pickup]', 'change'); assert e.evaluate('__app.state.fc.pickup') == 500; e.click('#dialogBox [data-a=close]')
+    e.click('#meter [data-m=pickup]'); e.wait_for_function("__app.state.total===500"); e.click('#meter [data-m=occupied]'); e.wait_for_function("__app.state.meter==='occupied' && __app.state.total===1000")
+    e.click('#meter [data-m=vacant]'); e.wait_for_function("__app.state.meter==='vacant'")
+    dlg(); e.select_option('#sFare', 'custom'); e.wait_for_selector('#sFareBox [data-fk=base]'); assert e.input_value('#sFareBox [data-fk=base]') == '500' and e.input_value('#sFareBox [data-fk=pickup]') == '500'   # 直前の料金表が出発点
+    e.fill('#sFareBox [data-fk=base]', '730'); e.dispatch_event('#sFareBox [data-fk=base]', 'change'); e.fill('#sFareBox [data-fk=unitDist]', '0'); e.dispatch_event('#sFareBox [data-fk=unitDist]', 'change')
+    assert e.evaluate('[__app.state.fc.base, __app.state.fc.unitDist]') == [730, 231] and e.input_value('#sFareBox [data-fk=unitDist]') == '231'; e.screenshot(path='/tmp/sim_fare_set.png'); e.click('#dialogBox [data-a=close]')
+    e.click('#meter [data-m=occupied]'); e.wait_for_function("__app.state.total===730"); e.click('#meter [data-m=vacant]'); e.wait_for_function("__app.state.meter==='vacant'")
+    e.reload(); e.wait_for_function('window.__map'); assert e.evaluate('[__app.state.fc.name, __app.state.fc.base]') == ['自由設定', 730]   # 設定は残る
+    e.click('#btnMenu'); e.click('#sheet [data-a=fare]'); assert '自由設定' in e.inner_text('#dialogBox') and '¥730' in e.inner_text('#dialogBox'); e.click('#dialogBox [data-a=close]')
+    c3.close(); print('fare settings OK')
     b.close()
 
 fb = [u for u in requests if 'firebase' in u or 'firebasedatabase' in u]

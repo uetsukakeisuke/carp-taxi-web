@@ -20,7 +20,8 @@ const db = (() => { // 走行ルートは容量が大きいので IndexedDB に�
   return { put: (s, v) => tx(s, 'readwrite', o => o.put(v)), all: s => tx(s, 'readonly', o => o.getAll()), del: (s, id) => tx(s, 'readwrite', o => o.delete(id)) };
 })();
 
-const cfg = Object.assign({ key: '', mapId: '', avoidTolls: false, avoidHighways: false, voice: true, legend: true, ic: false, traffic: false, icEdit: false, dayStart: 0 }, ls.get('cfg', {}));
+const cfg = Object.assign({ key: '', mapId: '', avoidTolls: false, avoidHighways: false, voice: true, legend: true, ic: false, traffic: false, icEdit: false, dayStart: 0, fare: { preset: 'osaka', custom: {}, pickup: null } }, ls.get('cfg', {}));
+let FC = L.fareConfig(cfg.fare); // いま使っている料金表（地域や自由設定で変わる）
 const saveCfg = () => ls.set('cfg', cfg);
 // 一般向け（無料版）では、配車記録・探索ナビ・高速 IC ハイライトなどドライバー向けの機能を出さない
 // 課金の仕組みができるまでの仮の方法として、URL に ?edition=pro を付けて開くと有料版の機能が使える（?edition=free で戻る）。
@@ -127,7 +128,7 @@ function onPos(p) {
     accCircle = new G.Circle({ map, center: p, radius: p.acc || 0, strokeWeight: 0, fillColor: '#1e88e5', fillOpacity: .12, clickable: false });
     map.setCenter(p);
   } else { meMarker.setPosition(p); meMarker.setIcon(icon); accCircle.setCenter(p); accCircle.setRadius(Math.min(p.acc || 0, 200)); }
-  if (meter === 'occupied') { L.fareFix(fare, p); trackTrip(p); updateFare(); }
+  if (meter === 'occupied') { L.fareFix(fare, p, FC); trackTrip(p); updateFare(); }
   if (nav) navUpdate(p); else if (follow) map.panTo(p);
   updateCross();
 }
@@ -174,11 +175,11 @@ function updateFare() {
   $('#fare').className = 'fare ' + meter;
   $('#fState').textContent = { vacant: '空車', occupied: '実車', pay: '合計', pickup: '迎車' }[meter];
   $('#fPick').hidden = !fare.pickup;
-  $('#fAmount').textContent = L.yen(L.fareTotal(fare));
+  $('#fAmount').textContent = L.yen(L.fareTotal(fare, FC));
   $('#fDist').textContent = (fare.dist / 1000).toFixed(1) + 'km';
   $('#fTime').textContent = mmss(fare.runSec);
-  $('#fNote').textContent = meter === 'pay' && fare.pickup ? `運賃 ${L.yen(L.fareMeter(fare))} ＋ 迎車 ${L.yen(L.FARE.pickup)}`
-    : meter === 'occupied' ? `次の加算まで ${Math.max(1, Math.round(L.fareToNext(fare)))}m` : '';
+  $('#fNote').textContent = meter === 'pay' && fare.pickup ? `運賃 ${L.yen(L.fareMeter(fare, FC))} ＋ 迎車 ${L.yen(FC.pickup)}`
+    : meter === 'occupied' ? `次の加算まで ${Math.max(1, Math.round(L.fareToNext(fare, FC)))}m` : '';
 }
 function setStatusUi() {
   document.querySelectorAll('#meter [data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === meter || (b.dataset.m === 'pickup' && fare.pickup)));
@@ -200,10 +201,10 @@ const pt = f => ({ lat: f.lat, lng: f.lng, acc: f.acc, t: f.t });
 // 1 秒ごと：停車中も時間で料金を進める。画面を消していた等で測位が途切れたら、測位を取り直して空白ぶんを精算する。
 function meterTick() {
   if (meter !== 'occupied') return;
-  const now = Date.now(); L.fareTick(fare, now);
+  const now = Date.now(); L.fareTick(fare, now, FC);
   if (now - fare.lastT > 15000 && now - lastAsk > 8000 && navigator.geolocation) {
     lastAsk = now;
-    navigator.geolocation.getCurrentPosition(g => onPos(toP(g)), () => { if (meter === 'occupied') L.fareTick(fare, Date.now(), L.FARE, true); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 7000 });
+    navigator.geolocation.getCurrentPosition(g => onPos(toP(g)), () => { if (meter === 'occupied') L.fareTick(fare, Date.now(), FC, true); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 7000 });
   }
   if (Math.floor(now / 1000) % 15 === 0) saveActive();
   updateFare();
@@ -211,7 +212,7 @@ function meterTick() {
 async function finishTrip() { // 乗車 1 件を保存する（走行ルート、運賃、乗車区分）
   const t = trip; if (!t) return;
   t.events = L.detectTurns(t.pts); t.dist = L.pathDistance(t.pts);
-  t.fare = L.fareTotal(fare); t.fareMeter = L.fareMeter(fare); t.pickup = fare.pickup; t.category = fare.pickup ? 'app' : 'street';
+  t.fare = L.fareTotal(fare, FC); t.fareMeter = L.fareMeter(fare, FC); t.fareRule = FC.name; t.pickup = fare.pickup; t.category = fare.pickup ? 'app' : 'street';
   t.meterDist = fare.dist; t.runSec = fare.runSec; t.slowSec = fare.slowSec;
   await db.put('trips', t);
 }
@@ -220,7 +221,7 @@ async function pressMeter(to) {
   if (to === 'pickup') { // 迎車＝アプリ配車。実車の前でも後でも押せる。料金は 1 回だけ。支払のあとは何も起こらない
     if (meter === 'pay' || fare.pickup) return;
     fare.pickup = true; if (meter === 'vacant') meter = 'pickup';
-    saveActive(); setStatusUi(); return toast(`迎車料金 ${L.yen(L.FARE.pickup)} を加算しました`);
+    saveActive(); setStatusUi(); return toast(`迎車料金 ${L.yen(FC.pickup)} を加算しました`);
   }
   if (to === meter) return;
   if (to === 'pay' && meter !== 'occupied') return toast('「支払」は実車のときに押してください');
@@ -237,10 +238,10 @@ async function pressMeter(to) {
       fare.started = true; fare.lastT = fix.t; fare.lastPos = { lat: fix.lat, lng: fix.lng };
     } else if (meter === 'occupied') {                   // 実車から 支払／空車：加算を止めて降車地点を記録
       const fix = await measure(); if (!fix) return;
-      L.fareTick(fare, fix.t, L.FARE, true);
+      L.fareTick(fare, fix.t, FC, true);
       trip.pts.push(pt(fix)); trip.end = { ...fix, address: '' };
     }
-    if (to === 'pay') toast(`合計 ${L.yen(L.fareTotal(fare))}（${(fare.dist / 1000).toFixed(1)}km）`, 5000);
+    if (to === 'pay') toast(`合計 ${L.yen(L.fareTotal(fare, FC))}（${(fare.dist / 1000).toFixed(1)}km）`, 5000);
     if (to === 'vacant') {                               // 空車：乗車を保存して、料金・距離・迎車を初期状態に戻す
       if (trip?.end) await finishTrip();
       trip = null; tripLine?.setMap(null); tripLine = null; fare = L.newFare();
@@ -640,11 +641,33 @@ function showStats() {
     },
   });
 }
+// 料金の設定：地域を選ぶか、数字を自分で入れる。乗車の途中で料金表が変わらないよう、空車のときだけ変えられる
+const FARE_LABEL = { base: '初乗り運賃（円）', baseDist: '初乗り距離（m）', unit: '加算額（円）', unitDist: '加算距離（m）', slowKmh: '時間で加算する速度（km/h 以下）', slowSec: '低速時の加算間隔（秒）', pickup: '迎車料金（円）' };
+function fareSettingsHtml() {
+  const f = cfg.fare, lock = meter !== 'vacant' ? 'disabled' : '', c = FC;
+  const opt = (v, t) => `<option value="${v}" ${f.preset === v ? 'selected' : ''}>${t}</option>`;
+  const inp = k => `<label style="font-weight:400">${FARE_LABEL[k]}</label><input type="number" inputmode="decimal" data-fk="${k}" value="${c[k]}" ${lock}>`;
+  return `<label>料金（地域）</label><select id="sFare" ${lock}>${Object.entries(L.FARE_PRESETS).map(([k, v]) => opt(k, v.name)).join('')}${opt('custom', '自由設定（数字を自分で入れる）')}</select>
+    <div id="sFareBox">${f.preset === 'custom' ? L.FARE_FIELDS.map(([k]) => inp(k)).join('') : `<p style="font-size:13px;color:#666;margin:6px 0">初乗り ${c.baseDist / 1000}km まで ${L.yen(c.base)}、以降 ${c.unitDist}m ごとに ${L.yen(c.unit)}、時速 ${c.slowKmh}km 以下は ${c.slowSec}秒ごとに ${L.yen(c.unit)}</p>${inp('pickup')}`}</div>
+    ${lock ? '<p style="font-size:13px;color:#c62828">料金の設定は、空車のときに変更できます。</p>' : ''}`;
+}
+function bindFareSettings() {
+  const apply = () => { saveCfg(); FC = L.fareConfig(cfg.fare); updateFare(); };
+  if ($('#sFare')) $('#sFare').onchange = e => {
+    if (e.target.value === 'custom' && cfg.fare.preset !== 'custom') cfg.fare.custom = Object.fromEntries(L.FARE_FIELDS.map(([k]) => [k, FC[k]])); // 今の料金表を出発点にする
+    cfg.fare.preset = e.target.value; cfg.fare.pickup = null; apply(); showSettings();
+  };
+  document.querySelectorAll('#sFareBox [data-fk]').forEach(el => el.onchange = () => {
+    if (cfg.fare.preset === 'custom') cfg.fare.custom[el.dataset.fk] = el.value; else cfg.fare.pickup = el.value;
+    apply(); el.value = FC[el.dataset.fk]; // 範囲外の値は標準に戻るので、実際に使う値を表示し直す
+  });
+}
 function showSettings() {
   const chk = (k, t) => `<button data-a="t" data-k="${k}" class="${cfg[k] ? 'on' : ''}">${t}</button>`;
   dialog(`<h2>設定</h2><div class="tags">${chk('voice', '音声案内')}${chk('avoidTolls', '有料道路を使わない')}${chk('avoidHighways', '高速を使わない')}${PRO ? chk('icEdit', 'IC の位置を調整する') : ''}</div>
     ${PRO ? `<p style="font-size:13px;color:#666">「IC の位置を調整する」をオンにすると、高速 IC のラベルをドラッグして正しい位置に直せます。</p>
     <label>営業日の区切り（この時刻より前の乗車は、前日の営業日報に入れる）</label><select id="sDay">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(h => `<option value="${h}" ${h === cfg.dayStart ? 'selected' : ''}>${h}時</option>`).join('')}</select>` : ''}
+    ${fareSettingsHtml()}
     <label>版の切り替え（課金の仕組みができるまでの仮の機能）</label>
     <div class="tags"><button data-a="ed" data-v="free" class="${PRO ? '' : 'on'}">無料版</button><button data-a="ed" data-v="pro" class="${PRO ? 'on' : ''}">有料版</button></div>
     <div class="actions">${MAPS_KEY ? '' : '<button class="txt" data-a="key">API キーを変更</button>'}<button class="txt" data-a="close">閉じる</button></div>`, {
@@ -653,6 +676,7 @@ function showSettings() {
     key() { showSetup(); },
   });
   if ($('#sDay')) $('#sDay').onchange = e => { cfg.dayStart = +e.target.value; saveCfg(); };
+  bindFareSettings();
 }
 function showMenu() {
   const item = (a, ic, t, sub = '') => `<button data-a="${a}"><span>${ic}</span><span>${t}${sub ? `<small>${sub}</small>` : ''}</span></button>`;
@@ -661,7 +685,7 @@ function showMenu() {
     ${PRO ? item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`) + item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`) : ''}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${item('set', '🔧', '設定')}</div>`, {
     report: go(() => showReport()), analysis: go(() => showAnalysis()),
     explore: go(openExplore), trips: go(showTripList), stats: go(showStats), set: go(showSettings),
-    fare: go(() => { const c = L.FARE; dialog(`<h2>料金のしくみ</h2><p>初乗り <b>${c.baseDist / 1000}km まで ${L.yen(c.base)}</b></p><p>以降 <b>${c.unitDist}m ごとに ${L.yen(c.unit)}</b></p><p>時速 ${c.slowKmh}km 以下のときは <b>${Math.floor(c.slowSec / 60)}分${c.slowSec % 60}秒ごとに ${L.yen(c.unit)}</b>（時間距離併用制）</p><p>迎車 <b>${L.yen(c.pickup)}</b>（1 回の乗車につき 1 度だけ）</p><p style="font-size:13px;color:#666">このアプリの料金はシミュレーションです。実際の運賃は車載メーターの表示に従います。</p><div class="actions"><button class="txt" data-a="close">閉じる</button></div>`); }),
+    fare: go(() => { const c = FC; dialog(`<h2>料金のしくみ</h2><p style="color:#666">${esc(c.name)}の料金（設定で変更できます）</p><p>初乗り <b>${c.baseDist / 1000}km まで ${L.yen(c.base)}</b></p><p>以降 <b>${c.unitDist}m ごとに ${L.yen(c.unit)}</b></p><p>時速 ${c.slowKmh}km 以下のときは <b>${Math.floor(c.slowSec / 60)}分${c.slowSec % 60}秒ごとに ${L.yen(c.unit)}</b>（時間距離併用制）</p><p>迎車 <b>${L.yen(c.pickup)}</b>（1 回の乗車につき 1 度だけ）</p><p style="font-size:13px;color:#666">このアプリの料金はシミュレーションです。実際の運賃は車載メーターの表示に従います。</p><div class="actions"><button class="txt" data-a="close">閉じる</button></div>`); }),
     legend: go(() => { cfg.legend = !cfg.legend; saveCfg(); renderRecords(); }),
     ic: go(() => { cfg.ic = !cfg.ic; saveCfg(); drawIc(); if (cfg.ic) toast('IC の位置は目安です。ずれていたら設定から調整できます', 4500); }),
     traffic: go(() => setTraffic(!cfg.traffic)),
@@ -705,5 +729,5 @@ function initUi() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') meterTick(); else saveActive(); });
   setFollowUi(); updateScale();
 }
-window.__app = { edition: PRO ? 'pro' : 'free', get state() { return { trip, nav, records, me, meter, fare, total: L.fareTotal(fare) }; }, onPos: p => onPos(p), cfg };
+window.__app = { edition: PRO ? 'pro' : 'free', get state() { return { trip, nav, records, me, meter, fare, total: L.fareTotal(fare, FC), fc: FC }; }, onPos: p => onPos(p), cfg };
 boot();

@@ -208,3 +208,9 @@ body.navi .fare .famount{font-size:26px}body.navi .fare .fsub{display:none}body.
 .alts .alt{flex:1;min-width:0;border-radius:12px;padding:8px 4px;text-align:center}
 .alts .alt b{display:block;font-size:21px;line-height:1.2}.alts .alt small{display:block;font-size:12px;color:#555}
 .altnote{font-size:12px;color:#666;margin:6px 2px 0}
+/* 料金の設定（数字の入力欄を2列に並べ、画面に収まらないときは設定画面の中でスクロール） */
+#sFareBox{display:grid;grid-template-columns:1fr 110px;gap:6px 10px;align-items:center;margin-top:8px}
+#sFareBox label{margin:0;font-size:14px}#sFareBox p{grid-column:1/-1}
+#sFareBox input{width:100%;box-sizing:border-box;font-size:16px;padding:8px;border:1px solid #bbb;border-radius:8px;text-align:right;background:#fff}
+#sFareBox input:disabled,#sFare:disabled{opacity:.5}
+#dialogBox{max-height:calc(100dvh - 32px);overflow-y:auto}

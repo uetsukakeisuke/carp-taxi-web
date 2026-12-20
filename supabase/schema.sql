@@ -1,0 +1,45 @@
+-- タクシーシミュレーター（有料版）のデータベース設定
+-- Supabase の「SQL Editor」に全部貼り付けて「Run」を 1 回押す。何度実行しても同じ結果になる。
+
+-- 1) 乗車記録：本人だけが読み書きできる
+create table if not exists public.trips (
+  user_id    uuid        not null default auth.uid() references auth.users on delete cascade,
+  id         text        not null,                 -- 端末で付けた乗車 ID
+  started_at timestamptz not null,                 -- 乗車時刻（日報の絞り込み用）
+  data       jsonb       not null,                 -- 乗車 1 件の中身（乗降地点、ルート、料金、区分）
+  deleted    boolean     not null default false,   -- 端末で削除した記録（ほかの端末にも削除を伝えるため行は残す）
+  updated_at timestamptz not null default now(),
+  primary key (user_id, id)
+);
+alter table public.trips enable row level security;
+drop policy if exists "trips_own" on public.trips;
+create policy "trips_own" on public.trips for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- 2) 位置情報の共有：書けるのは本人だけ。見るのは下の関数からだけ
+create table if not exists public.shares (
+  token      text        primary key,              -- 共有リンクに入る、推測できない長い文字列
+  user_id    uuid        not null default auth.uid() references auth.users on delete cascade,
+  lat        double precision,
+  lng        double precision,
+  heading    real,
+  status     text,                                 -- 空車・実車・迎車・支払
+  updated_at timestamptz not null default now(),
+  expires_at timestamptz not null                  -- この時刻を過ぎると見られなくなる
+);
+alter table public.shares enable row level security;
+drop policy if exists "shares_own" on public.shares;
+create policy "shares_own" on public.shares for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- 共有リンクを開いた人（ログインしていない人）は、この関数でだけ位置を見られる。
+-- リンクの文字列を知っていて、期限内のものに限る。一覧を取ることはできない。
+create or replace function public.get_share(p_token text)
+returns table (lat double precision, lng double precision, heading real, status text, updated_at timestamptz, expires_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select s.lat, s.lng, s.heading, s.status, s.updated_at, s.expires_at
+  from public.shares s
+  where s.token = p_token and s.expires_at > now() and length(p_token) >= 20
+$$;
+revoke all on function public.get_share(text) from public;
+grant execute on function public.get_share(text) to anon, authenticated;

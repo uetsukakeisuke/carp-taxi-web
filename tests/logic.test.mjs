@@ -136,3 +136,19 @@ console.log('logic: fare tests passed');
   assert.equal(csv[2], '2026-12-08,12:30,12:45,乗車地,"降車地, 1F",2.00,2000,400,2400,アプリ');
 }
 console.log('logic: report tests passed');
+// ---- 料金の地域切替と自由設定 ----
+{
+  const run = (c, m) => { const f = L.newFare(); f.started = true; f.eff = m; return L.fareMeter(f, c); };
+  const osaka = L.fareConfig({}), tokyo = L.fareConfig({ preset: 'tokyo' });
+  assert.deepEqual([osaka.name, osaka.base, osaka.baseDist, osaka.unitDist, osaka.pickup], ['大阪', 600, 1200, 231, 400]);
+  assert.deepEqual([tokyo.base, tokyo.baseDist, tokyo.unitDist, tokyo.slowSec], [500, 1000, 232, 85]);
+  assert.deepEqual([run(tokyo, 0), run(tokyo, 1000), run(tokyo, 1001), run(tokyo, 1232), run(tokyo, 1233)], [500, 500, 600, 600, 700]);   // 1.0km までは 500 円、超えたら 232m までごとに 100 円
+  assert.deepEqual([run(osaka, 1200), run(osaka, 1201)], [600, 700]);
+  assert.equal(L.fareConfig({ preset: 'tokyo', pickup: '500' }).pickup, 500); assert.equal(L.fareConfig({ preset: 'tokyo', pickup: '' }).pickup, 400);   // 迎車料金だけ上書きできる
+  assert.equal(L.fareConfig({ preset: 'nowhere' }).name, '大阪');                                                      // 知らない地域は標準に戻す
+  const cu = L.fareConfig({ preset: 'custom', custom: { base: '700', baseDist: 1500, unit: 90, unitDist: 0, slowSec: 'abc', pickup: -5 } });
+  assert.deepEqual([cu.name, cu.base, cu.baseDist, cu.unit, cu.unitDist, cu.slowSec, cu.pickup], ['自由設定', 700, 1500, 90, 231, 85, 400]);   // 0 や文字、マイナスは標準の値に戻す
+  assert.deepEqual([run(cu, 1500), run(cu, 1501)], [700, 790]);
+  const f = L.newFare(); f.started = true; f.pickup = true; assert.equal(L.fareTotal(f, L.fareConfig({ preset: 'tokyo', pickup: 500 })), 1000);
+}
+console.log('logic: fare preset tests passed');

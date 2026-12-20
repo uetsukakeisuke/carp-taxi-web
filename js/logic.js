@@ -231,6 +231,26 @@ export const FARE = {
   slowSec: 85,      // 低速時に加算額 1 回ぶんとなる時間（秒）＝1分25秒
   pickup: 400,      // 迎車料金（円）
 };
+// 地域ごとの料金表（普通車・上限運賃）。料金改定があったらここを直す。迎車料金は会社ごとに違うので、設定で上書きできる。
+export const FARE_PRESETS = {
+  osaka: { name: '大阪', ...FARE },
+  tokyo: { name: '東京（23区・武蔵野市・三鷹市）', base: 500, baseDist: 1000, unit: 100, unitDist: 232, slowKmh: 10, slowSec: 85, pickup: 400 }, // 2026年4月20日改定
+};
+export const FARE_FIELDS = [ // 自由設定で入力できる項目：[キー, 最小, 最大]
+  ['base', 0, 100000], ['baseDist', 1, 100000], ['unit', 1, 100000], ['unitDist', 1, 100000], ['slowKmh', 0, 100], ['slowSec', 1, 3600], ['pickup', 0, 100000],
+];
+// 設定（sel = { preset, custom, pickup }）から、実際に使う料金表を作る。おかしな値は標準の値に戻す。
+export function fareConfig(sel = {}) {
+  const ok = (v, lo, hi) => v !== '' && v != null && Number.isFinite(+v) && +v >= lo && +v <= hi;
+  if (sel.preset === 'custom') {
+    const c = { name: '自由設定', ...FARE };
+    for (const [k, lo, hi] of FARE_FIELDS) if (ok(sel.custom?.[k], lo, hi)) c[k] = +sel.custom[k];
+    return c;
+  }
+  const c = { ...(FARE_PRESETS[sel.preset] || FARE_PRESETS.osaka) };
+  if (ok(sel.pickup, 0, 100000)) c.pickup = +sel.pickup;
+  return c;
+}
 export const newFare = () => ({ eff: 0, dist: 0, slowSec: 0, runSec: 0, pickup: false, started: false, lastT: null, lastPos: null });
 
 // 車載メーターと同じ考え方で、低速・停車中の時間を距離に換算して 1 つの「換算距離」に積む。
