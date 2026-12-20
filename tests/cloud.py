@@ -1,0 +1,146 @@
+# 有料版のサーバー連携（ログイン・記録のサーバー保存・位置共有）のテスト。
+# 本物の Supabase の代わりに、同じ形で応答する模擬サーバーをこのファイルの中に持つ（Playwright と Chrome が必要）。
+import json, os, re, base64, threading, http.server, functools, time
+from urllib.parse import urlparse, parse_qs
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PORT = 8766
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), functools.partial(http.server.SimpleHTTPRequestHandler, directory=ROOT))
+srv.RequestHandlerClass.log_message = lambda *a: None
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+URL = f'http://127.0.0.1:{PORT}/'
+SB = 'https://mock.supabase.co'
+START = (34.7025, 135.4959)
+
+# ---- 模擬サーバー ----
+users, tokens, trips, shares, clock = {}, {}, {}, {}, [0]   # users[email]={id,pw}  tokens[access]=uid  trips[(uid,id)]=row  shares[token]=row
+CORS = {'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*', 'access-control-expose-headers': '*'}
+def stamp(): clock[0] += 1; return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(1797750000 + clock[0])) + '+00:00'
+def b64(o): return base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip('=')
+def session(email):
+    u = users[email]; acc = f"{b64({'alg': 'HS256', 'typ': 'JWT'})}.{b64({'sub': u['id'], 'email': email, 'role': 'authenticated', 'aud': 'authenticated', 'exp': int(time.time()) + 3600})}.sig{len(tokens)}"
+    tokens[acc] = u['id']
+    return {'access_token': acc, 'token_type': 'bearer', 'expires_in': 3600, 'expires_at': int(time.time()) + 3600, 'refresh_token': 'r' + acc[-6:], 'user': user(email)}
+def user(email): return {'id': users[email]['id'], 'aud': 'authenticated', 'role': 'authenticated', 'email': email, 'app_metadata': {}, 'user_metadata': {}, 'created_at': '2026-12-20T00:00:00Z'}
+def handle(route):
+    rq = route.request; u = urlparse(rq.url); q = {k: v[0] for k, v in parse_qs(u.query).items()}; path = u.path
+    out = lambda status, body=None: route.fulfill(status=status, headers={**CORS, 'content-type': 'application/json'}, body='' if body is None else json.dumps(body))
+    if rq.method == 'OPTIONS': return out(204)
+    body = json.loads(rq.post_data) if rq.post_data else None
+    uid = tokens.get((rq.headers.get('authorization') or '').replace('Bearer ', ''))
+    if path == '/auth/v1/signup':
+        if body['email'] in users: return out(422, {'code': 422, 'error_code': 'user_already_exists', 'msg': 'User already registered'})
+        users[body['email']] = {'id': f'00000000-0000-4000-8000-{len(users):012d}', 'pw': body['password']}
+        return out(200, user(body['email']) if 'confirm' in body['email'] else session(body['email']))   # 「confirm」を含むアドレスは、確認メールが必要な設定を模擬
+    if path == '/auth/v1/token':
+        if q.get('grant_type') == 'password':
+            if users.get(body['email'], {}).get('pw') != body['password']: return out(400, {'code': 400, 'error_code': 'invalid_credentials', 'msg': 'Invalid login credentials'})
+            return out(200, session(body['email']))
+        return out(400, {'code': 400, 'msg': 'unsupported'})
+    if path == '/auth/v1/logout': return out(204)
+    if path == '/auth/v1/user': return out(200, user(next(e for e, v in users.items() if v['id'] == uid))) if uid else out(401, {'msg': 'no session'})
+    if path == '/rest/v1/trips':
+        if not uid: return out(401, {'message': 'JWT required'})
+        if rq.method == 'POST':
+            for r in body:
+                assert r['user_id'] == uid, '他人の名前では書けない'; trips[(uid, r['id'])] = {**r, 'updated_at': stamp()}
+            return out(201)
+        rows = sorted((r for (o, _), r in trips.items() if o == uid), key=lambda r: (r['updated_at'], r['id']))
+        if 'updated_at' in q: rows = [r for r in rows if r['updated_at'] > q['updated_at'].replace('gt.', '')]
+        off = int(q.get('offset', 0)); return out(200, [{k: r[k] for k in ('id', 'data', 'deleted', 'updated_at')} for r in rows[off:off + int(q.get('limit', 1000))]])
+    if path == '/rest/v1/shares':
+        if not uid: return out(401, {'message': 'JWT required'})
+        if rq.method == 'POST': shares[body['token']] = {**body, 'updated_at': time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime())}; return out(201)
+        tok = q.get('token', '').replace('eq.', '')
+        if rq.method == 'PATCH':
+            if tok in shares and shares[tok]['user_id'] == uid: shares[tok].update(body); shares[tok]['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime())
+            return out(204)
+        if rq.method == 'DELETE':
+            for t in [t for t, s in shares.items() if s['user_id'] == uid and (t == tok or ('expires_at' in q and s['expires_at'] < q['expires_at'].replace('lt.', '')))]: del shares[t]
+            return out(204)
+    if path == '/rest/v1/rpc/get_share':
+        s = shares.get(body['p_token']); ok = s and s['expires_at'] > time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime())
+        return out(200, [{k: s.get(k) for k in ('lat', 'lng', 'heading', 'status', 'updated_at', 'expires_at')}] if ok else [])
+    return out(404, {'message': 'not mocked: ' + rq.method + ' ' + path})
+
+errors = []
+def device(b, edition='pro', sb=True):
+    c = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    c.route(SB + '/**', handle); c.route('**/tile.openstreetmap.org/**', lambda r: r.fulfill(status=204, body=''))
+    p = c.new_page(); p.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
+    if sb: p.add_init_script(f"window.__SB = {{ url: '{SB}', key: 'sb_publishable_test' }};")
+    p.on('pageerror', lambda e: errors.append(str(e))); p.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
+    p.goto(URL + '?edition=' + edition); p.wait_for_function('window.__map && __app.state.me'); pump[:] = [p]
+    return c, p
+def account(p):
+    if p.locator('#dialog').is_visible(): p.evaluate("document.querySelector('#dialog').hidden = true")
+    if p.locator('#sheet').is_visible(): p.click('#sheet [data-a=x]')
+    p.click('#btnMenu'); p.click('#sheet [data-a=account]'); p.wait_for_selector('#dialogBox h2')
+def login(p, mail, pw, how='in'): account(p); p.fill('#aMail', mail); p.fill('#aPw', pw); p.click(f'#dialogBox [data-a={how}]')
+def local(p): return p.evaluate("__app.trips().then(a=>a.map(t=>[t.id,!!t.synced]))")
+def ride(p):  # 実車 → 空車 で乗車 1 件を作る
+    n = len(local(p)); p.click('#meter [data-m=occupied]'); p.wait_for_function("__app.state.meter==='occupied'"); p.click('#meter [data-m=vacant]'); p.wait_for_function("__app.state.meter==='vacant'")
+    p.wait_for_function("n=>__app.trips().then(a=>a.length>n)", arg=n)
+pump = []  # 模擬サーバーの応答は Playwright の待ち時間の中で処理されるので、待つときは必ずページ側の待機を使う
+def until(f, what, sec=8):
+    t = time.time()
+    while time.time() - t < sec:
+        if f(): return
+        pump[0].wait_for_timeout(100)
+    raise AssertionError(what)
+live = lambda uid: [r for (o, _), r in trips.items() if o == uid and not r['deleted']]
+
+with sync_playwright() as pw:
+    b = pw.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+    # 1) サーバーの設定が無いとき、無料版のときは、アカウントや共有のメニューを出さない
+    for ed, sb in (('pro', False), ('free', True)):
+        c, p = device(b, ed, sb); p.click('#btnMenu'); assert p.locator('#sheet [data-a=account]').count() == 0 and p.locator('#sheet [data-a=share]').count() == 0, (ed, sb); c.close()
+    # 2) 新規登録。入力の確認と、確認メールが必要な設定のときの案内
+    cA, A = device(b); A.click('#btnMenu'); assert 'ログインすると' in A.inner_text('#sheet [data-a=account]'); A.click('#sheet [data-a=x]')
+    ride(A); assert [s for _, s in local(A)] == [False] and not trips                                   # ログイン前の記録は端末にだけある
+    login(A, 'bad', 'password1', 'up'); assert not users; login(A, 'a@example.com', 'short', 'up'); assert not users   # 形のおかしい入力は送らない
+    login(A, 'confirm@example.com', 'password1', 'up'); A.wait_for_function("document.querySelector('#dialogBox').innerText.includes('確認のメールを送りました')"); assert A.evaluate('__app.state.account') is None
+    login(A, 'a@example.com', 'password1', 'up'); A.wait_for_function("__app.state.account?.email==='a@example.com'"); uidA = users['a@example.com']['id']
+    until(lambda: len(live(uidA)) == 1, 'ログイン前の記録がサーバーに送られる'); A.wait_for_function("document.querySelector('#dialogBox').innerText.includes('a@example.com')")
+    until(lambda: [s for _, s in local(A)] == [True], '送った記録は送信済みになる')
+    row = live(uidA)[0]; assert 'synced' not in row['data'] and row['data']['fare'] == 600 and row['started_at'].startswith('20'), row['data'].keys()
+    A.click('#dialogBox [data-a=close]'); ride(A); until(lambda: len(live(uidA)) == 2, '乗車するたびにサーバーへ送る')
+    # 3) 別の端末で同じアカウントにログインすると、同じ記録が出る。パスワード違いは日本語で案内
+    cB, B = device(b); login(B, 'a@example.com', 'wrongpass'); B.wait_for_function("document.querySelector('#dialogBox').innerText.includes('メールアドレスかパスワードが違います')")
+    login(B, 'a@example.com', 'password1'); B.wait_for_function("__app.state.account?.email==='a@example.com'"); until(lambda: len(local(B)) == 2, '別の端末に記録が届く')
+    B.click('#dialogBox [data-a=close]'); B.click('#btnMenu'); B.click('#sheet [data-a=report]'); B.wait_for_selector('#sheet .kpi'); assert '2 件' in B.inner_text('#sheet') and '¥1,200' in B.inner_text('#sheet'); B.click('#sheet [data-a=x]')
+    # 4) 片方で消すと、もう片方からも消える
+    B.click('#btnMenu'); B.click('#sheet [data-a=trips]'); B.locator('#sheet [data-a=open]').first.click(); B.wait_for_selector('#sheet [data-a=del]'); B.click('#sheet [data-a=del]')
+    until(lambda: len(live(uidA)) == 1, '削除がサーバーに伝わる'); A.evaluate('__app.sync()'); until(lambda: len(local(A)) == 1, '削除がもう片方の端末に伝わる')
+    # 5) 別のアカウントには、ほかの人の記録は出ない。ログアウトすると端末から消える（サーバーには残る）
+    cC, C = device(b); login(C, 'c@example.com', 'password2', 'up'); C.wait_for_function("__app.state.account?.email==='c@example.com'"); C.evaluate('__app.sync()'); C.wait_for_timeout(500); assert local(C) == []
+    account(B); B.click('#dialogBox [data-a=out]'); B.wait_for_function("document.querySelector('#dialogBox').innerText.includes('ログアウトしました')"); assert local(B) == [] and len(live(uidA)) == 1 and B.evaluate('__app.state.account') is None
+    B.reload(); B.wait_for_function('window.__map'); B.wait_for_timeout(500); assert B.evaluate('__app.state.account') is None
+    A.reload(); A.wait_for_function("window.__map && __app.state.account?.email==='a@example.com'")   # 開き直してもログインしたまま
+    pump[:] = [A]
+    # 6) 位置情報の共有：ログインしていないと使えない。リンクを作ると、開いた人が現在地を見られる
+    B.click('#btnMenu'); B.click('#sheet [data-a=share]'); assert 'ログインが必要' in B.inner_text('#dialogBox'); cB.close()
+    A.wait_for_function('__app.state.me'); A.click('#btnMenu'); A.click('#sheet [data-a=share]'); A.click('#shHours [data-h="3"]'); A.click('#dialogBox [data-a=start]'); A.wait_for_selector('#shUrl')
+    link = A.input_value('#shUrl'); tok = parse_qs(urlparse(link).query)['t'][0]; s = shares[tok]
+    assert re.fullmatch(r'[0-9a-f]{32}', tok) and link.startswith(URL + 'share.html?t=') and abs(s['lat'] - START[0]) < .01 and s['status'] == 'vacant' and s['user_id'] == uidA
+    assert 3 * 3600 - 60 < time.mktime(time.strptime(s['expires_at'][:19], '%Y-%m-%dT%H:%M:%S')) - time.mktime(time.gmtime()) < 3 * 3600 + 60
+    assert A.evaluate("document.body.classList.contains('sharing')"); A.screenshot(path='/tmp/sim_share.png'); A.click('#dialogBox [data-a=close]')
+    cV, V = b.new_context(viewport={'width': 390, 'height': 844}, locale='ja-JP'), None; cV.route(SB + '/**', handle); cV.route('**/tile.openstreetmap.org/**', lambda r: r.fulfill(status=204, body=''))
+    V = cV.new_page(); V.add_init_script(f"window.__SB = {{ url: '{SB}', key: 'sb_publishable_test' }};"); V.on('pageerror', lambda e: errors.append('share: ' + str(e)))
+    V.goto(link); V.wait_for_selector('#bar:not([hidden])'); print('view:', V.inner_text('#bar').replace('\n', ' | '), V.locator('.car').count()); assert V.inner_text('#st') == '空車' and 'まで' in V.inner_text('#until') and V.locator('.car').count() == 1 and '現在地' in V.inner_text('#when')
+    A.click('#meter [data-m=occupied]'); until(lambda: shares[tok]['status'] == 'occupied', 'メーターを押すとすぐ共有先に伝わる'); V.reload(); V.wait_for_selector('#bar:not([hidden])'); assert V.inner_text('#st') == '実車'; V.screenshot(path='/tmp/sim_share_view.png')
+    A.click('#meter [data-m=vacant]'); A.wait_for_function("__app.state.meter==='vacant'")
+    # 7) 共有を停止すると、リンクは使えなくなる。でたらめなリンクも見られない
+    A.reload(); A.wait_for_function("window.__map && __app.state.share"); A.click('#btnMenu'); assert '共有中' in A.inner_text('#sheet [data-a=share]'); A.click('#sheet [data-a=share]'); A.wait_for_selector('#shUrl'); A.click('#dialogBox [data-a=stop]')
+    until(lambda: tok not in shares, '停止でサーバーから消える'); assert not A.evaluate("document.body.classList.contains('sharing')")
+    V.reload(); V.wait_for_function("document.querySelector('#msg').innerText.includes('無効か、期限が切れています')"); assert V.locator('#bar').is_hidden()
+    V.goto(URL + 'share.html?t=' + '0' * 32); V.wait_for_function("document.querySelector('#msg').innerText.includes('無効か、期限が切れています')"); V.goto(URL + 'share.html?t=abc'); V.wait_for_function("document.querySelector('#msg').innerText.includes('無効')")
+    # 8) 期限が切れた共有は見られず、アプリ側も自動で終了する
+    A.click('#btnMenu'); A.click('#sheet [data-a=share]'); A.click('#dialogBox [data-a=start]'); A.wait_for_selector('#shUrl'); tok2 = parse_qs(urlparse(A.input_value('#shUrl')).query)['t'][0]; A.click('#dialogBox [data-a=close]')
+    shares[tok2]['expires_at'] = '2020-01-01T00:00:00+00:00'; V.goto(URL + 'share.html?t=' + tok2); V.wait_for_function("document.querySelector('#msg').innerText.includes('無効か、期限が切れています')")
+    A.evaluate("(()=>{const s=JSON.parse(localStorage.getItem('taxisim.share'));s.exp=Date.now()-1000;localStorage.setItem('taxisim.share',JSON.stringify(s))})()"); A.reload(); A.wait_for_function('window.__map && __app.state.me')
+    A.evaluate('__app.onPos({lat:%f,lng:%f,acc:5,t:Date.now()})' % START); A.wait_for_function("!__app.state.share && !document.body.classList.contains('sharing')")
+    b.close()
+print('cloud OK'); print('ERRORS:', errors or 'none')
+assert not errors

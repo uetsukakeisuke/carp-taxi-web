@@ -8,3 +8,8 @@ if [ -n "$MAPS_KEY" ]; then
 else
   echo "MAPS_KEY が未設定です（利用者が初回に API キーを入力する動作になります）"
 fi
+# 有料版のサーバー（Supabase）の URL と公開用キーも、環境変数があれば入れる（js/config.js に直接書いてあればそちらを使う）
+if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_KEY" ]; then
+  sed -i "s|export const SUPABASE_URL = '';|export const SUPABASE_URL = '$SUPABASE_URL';|; s|export const SUPABASE_KEY = '';|export const SUPABASE_KEY = '$SUPABASE_KEY';|" js/config.js
+  echo "SUPABASE_URL と SUPABASE_KEY を設定しました"
+fi

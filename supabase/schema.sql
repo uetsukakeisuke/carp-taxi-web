@@ -16,6 +16,13 @@ drop policy if exists "trips_own" on public.trips;
 create policy "trips_own" on public.trips for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+-- 更新時刻はサーバーの時計で付ける（端末の時計がずれていても、ほかの端末が更新を取りこぼさないように）
+create or replace function public.touch_updated_at() returns trigger
+language plpgsql set search_path = '' as $$ begin new.updated_at = now(); return new; end $$;
+drop trigger if exists trips_touch on public.trips;
+create trigger trips_touch before insert or update on public.trips for each row execute function public.touch_updated_at();
+create index if not exists trips_user_updated on public.trips (user_id, updated_at);
+
 -- 2) 位置情報の共有：書けるのは本人だけ。見るのは下の関数からだけ
 create table if not exists public.shares (
   token      text        primary key,              -- 共有リンクに入る、推測できない長い文字列
@@ -31,6 +38,9 @@ alter table public.shares enable row level security;
 drop policy if exists "shares_own" on public.shares;
 create policy "shares_own" on public.shares for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop trigger if exists shares_touch on public.shares;
+create trigger shares_touch before insert or update on public.shares for each row execute function public.touch_updated_at();
 
 -- 共有リンクを開いた人（ログインしていない人）は、この関数でだけ位置を見られる。
 -- リンクの文字列を知っていて、期限内のものに限る。一覧を取ることはできない。

@@ -1,6 +1,6 @@
 import * as L from './logic.js';
 import { IC_SECTIONS } from './ic.js';
-import { EDITION, MAPS_KEY } from './config.js';
+import { EDITION, MAPS_KEY, SUPABASE_URL, SUPABASE_KEY } from './config.js';
 
 // ============ 共通 ============
 const $ = s => document.querySelector(s);
@@ -29,6 +29,9 @@ const askedEdition = new URLSearchParams(location.search).get('edition');
 if (askedEdition === 'pro' || askedEdition === 'free') ls.set('edition', askedEdition);
 const PRO = (ls.get('edition', null) || EDITION) === 'pro';
 const mapsKey = () => MAPS_KEY || cfg.key;
+// 有料版のサーバー連携（ログイン・記録のサーバー保存・位置共有）は、サーバーの設定が入っているときだけ出す
+const SB = window.__SB || { url: SUPABASE_URL, key: SUPABASE_KEY };
+const CLOUD = PRO && !!(SB.url && SB.key);
 let records = ls.get('records', []);
 const saveRecords = () => ls.set('records', records);
 
@@ -108,7 +111,7 @@ async function boot() {
     renderingType: G.RenderingType?.VECTOR, disableDefaultUI: true, gestureHandling: 'greedy', clickableIcons: false,
   });
   initUi(); startGeo(); renderRecords(); if (PRO && cfg.ic) drawIc(); if (cfg.traffic) setTraffic(true);
-  restoreTrip(); setInterval(meterTick, 1000);
+  restoreTrip(); setInterval(meterTick, 1000); initCloud();
 }
 
 // ============ 現在地 ============
@@ -130,7 +133,7 @@ function onPos(p) {
   } else { meMarker.setPosition(p); meMarker.setIcon(icon); accCircle.setCenter(p); accCircle.setRadius(Math.min(p.acc || 0, 200)); }
   if (meter === 'occupied') { L.fareFix(fare, p, FC); trackTrip(p); updateFare(); }
   if (nav) navUpdate(p); else if (follow) map.panTo(p);
-  updateCross();
+  updateCross(); shareTick();
 }
 // ボタンを押した瞬間の、できるだけ正確な位置を取る（精度 15m 以内が出るか最長 6 秒待つ）
 function preciseFix(ms = 6000, want = 15) {
@@ -159,7 +162,7 @@ async function fillAddr(list) {
   for (const t of list) {
     if (!t?.start || !t.end || (t.start.address && t.end.address)) continue;
     const [a, b] = await Promise.all([t.start.address || revGeo(t.start), t.end.address || revGeo(t.end)]);
-    if (a || b) { t.start.address = a; t.end.address = b; await db.put('trips', t); n++; }
+    if (a || b) { t.start.address = a; t.end.address = b; await saveTrip(t); n++; }
   }
   return n;
 }
@@ -183,7 +186,7 @@ function updateFare() {
 }
 function setStatusUi() {
   document.querySelectorAll('#meter [data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === meter || (b.dataset.m === 'pickup' && fare.pickup)));
-  updateFare();
+  updateFare(); shareTick(true);
 }
 function restoreTrip() { // 途中で画面を閉じても、メーターの状態と走行ルートを引き継ぐ
   const a = ls.get('active', null);
@@ -214,7 +217,7 @@ async function finishTrip() { // 乗車 1 件を保存する（走行ルート�
   t.events = L.detectTurns(t.pts); t.dist = L.pathDistance(t.pts);
   t.fare = L.fareTotal(fare, FC); t.fareMeter = L.fareMeter(fare, FC); t.fareRule = FC.name; t.pickup = fare.pickup; t.category = fare.pickup ? 'app' : 'street';
   t.meterDist = fare.dist; t.runSec = fare.runSec; t.slowSec = fare.slowSec;
-  await db.put('trips', t);
+  await saveTrip(t);
 }
 async function pressMeter(to) {
   if (meterBusy) return;
@@ -276,7 +279,7 @@ function showTrip(t) {
     <div><b>${t.fare != null ? `${L.yen(t.fare)}　` : ''}${L.fmtDist(t.meterDist ?? t.dist ?? 0)}・${L.fmtDur((t.end.t - t.start.t) / 1000)}</b>${t.fare != null ? `<small>${t.pickup ? `アプリ配車（運賃 ${L.yen(t.fareMeter)} ＋ 迎車 ${L.yen(t.fare - t.fareMeter)}）` : '手上げ'}</small>` : ''}<small>曲がり角 ${(t.events || []).length} か所（地図の点をタップすると通過時刻）</small></div>${ev ? `<div>${ev}</div>` : ''}</div>
     <div class="row"><button class="btn" data-a="csv">CSV で保存</button><button class="btn red" data-a="del">削除</button></div>`, {
     csv() { download(`trip_${t.id}.csv`, '時刻,緯度,経度,精度m\n' + t.pts.map(p => `${new Date(p.t).toISOString()},${p.lat},${p.lng},${Math.round(p.acc || 0)}`).join('\n'), 'text/csv'); },
-    async del() { await db.del('trips', t.id); closeSheet(); toast('削除しました'); },
+    async del() { await db.del('trips', t.id); if (CLOUD) { ls.set('tomb', [...ls.get('tomb', []), t.id]); syncTrips(); } closeSheet(); toast('削除しました'); },
   }, clearTripOverlays, true);
   showAddr(t, '#adS', '#adE');
 }
@@ -662,6 +665,143 @@ function bindFareSettings() {
     apply(); el.value = FC[el.dataset.fk]; // 範囲外の値は標準に戻るので、実際に使う値を表示し直す
   });
 }
+// ============ 有料版：アカウント、記録のサーバー保存、位置情報の共有 ============
+let cloud = null, account = null, syncing = false, syncAgain = false, syncErr = '';
+const saveTrip = async t => { t.synced = false; await db.put('trips', t); syncTrips(); }; // 変更した記録は「未送信」にして、あとでサーバーへ送る
+async function initCloud() {
+  if (!CLOUD) return;
+  try {
+    cloud = await import('./cloud.js'); await cloud.init(SB.url, SB.key);
+    setAccount(await cloud.currentUser());
+    cloud.onAuth((ev, user) => {
+      if (ev === 'PASSWORD_RECOVERY') return showNewPassword();
+      if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT' || ev === 'USER_UPDATED') setAccount(user);
+    });
+    window.addEventListener('online', syncTrips);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) syncTrips(); });
+  } catch (e) { console.warn('サーバー連携を開始できません', e); }
+}
+function setAccount(user) {
+  const was = account?.id; account = user ? { id: user.id, email: user.email } : null;
+  if (account && ls.get('owner', null) !== account.id) { ls.set('owner', account.id); ls.set('pulledAt', null); } // 別のアカウントなら、サーバーの記録を最初から取り直す
+  if (account && was !== account.id) syncTrips();
+  if (!account && share) { share = null; ls.set('share', null); document.body.classList.remove('sharing'); }
+}
+// 端末の記録とサーバーの記録を合わせる：未送信のものを送り、ほかの端末で増えた・消えたものを受け取る
+async function syncTrips() {
+  if (!cloud || !account) return; if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  try {
+    const dirty = (await db.all('trips')).filter(t => t.start && t.end && !t.synced), tomb = ls.get('tomb', []), sent = new Map(dirty.map(t => [t.id, JSON.stringify(t)]));
+    const rows = [...dirty.map(t => { const { synced, ...data } = t; return { id: t.id, started_at: new Date(t.start.t).toISOString(), data, deleted: false }; }),
+      ...tomb.map(id => ({ id, started_at: new Date().toISOString(), data: {}, deleted: true }))];
+    if (rows.length) await cloud.pushTrips(account.id, rows);
+    const now = new Map((await db.all('trips')).map(t => [t.id, t]));
+    for (const [id, snap] of sent) { const t = now.get(id); if (t && JSON.stringify(t) === snap) { t.synced = true; await db.put('trips', t); } } // 送っている間に変わった記録は、次の回でもう一度送る
+    ls.set('tomb', ls.get('tomb', []).filter(id => !tomb.includes(id)));
+    const since = ls.get('pulledAt', null), got = await cloud.pullTrips(since); let last = since;
+    for (const r of got) {
+      last = r.updated_at; const loc = now.get(r.id);
+      if (r.deleted) { if (loc) await db.del('trips', r.id); continue; }
+      if (ls.get('tomb', []).includes(r.id)) continue;
+      if (!loc || loc.synced) await db.put('trips', { ...r.data, id: r.id, synced: true }); // 端末側に未送信の変更があるときは、端末側を優先する
+    }
+    if (last) ls.set('pulledAt', last);
+    ls.set('lastSync', Date.now()); syncErr = '';
+  } catch (e) { syncErr = e.message; console.warn('同期に失敗', e); }
+  finally { syncing = false; if (syncAgain) { syncAgain = false; syncTrips(); } }
+}
+const busy = (b, on) => { if (b) { b.disabled = on; b.style.opacity = on ? .5 : ''; } };
+function showAccount(note = '', err = '') {
+  if (!cloud) return toast('サーバーに接続できません。通信の状態を確認して、開き直してください', 5000);
+  const head = `<h2>アカウント</h2>${note ? `<p style="color:#1b7a3a">${esc(note)}</p>` : ''}${err ? `<p style="color:#c62828">${esc(err)}</p>` : ''}`;
+  if (account) {
+    const last = ls.get('lastSync', 0);
+    return dialog(`${head}<div class="addr">👤 ${esc(account.email)}</div>
+      <p style="font-size:14px;color:#555">乗車記録はサーバーに保存され、同じアカウントでログインした端末で同じ記録を使えます。<br>${syncErr ? `<span style="color:#c62828">同期できていません：${esc(syncErr)}</span>` : last ? `最後の同期：${md(last)} ${hm(last)}` : 'まだ同期していません'}</p>
+      <div class="row"><button class="btn blue" data-a="sync">今すぐ同期</button><button class="btn" data-a="out">ログアウト</button></div>
+      <div class="actions"><button class="txt" data-a="close">閉じる</button></div>`, {
+      async sync(b) { busy(b, true); await syncTrips(); showAccount(syncErr ? '' : '同期しました'); },
+      async out(b) {
+        if ((await db.all('trips')).some(t => t.start && t.end && !t.synced) && !confirm('まだサーバーに送れていない記録があります。ログアウトしますか？（その記録はこの端末に残ります）')) return;
+        busy(b, true);
+        try { if (share) await stopShare(); await cloud.signOut(); } catch (e) { return showAccount('', e.message); }
+        for (const t of await db.all('trips')) if (t.synced) await db.del('trips', t.id); // サーバーに保存済みの記録は、この端末から消す（サーバーには残る）
+        ls.set('pulledAt', null); ls.set('owner', null); ls.set('lastSync', 0); setAccount(null); showAccount('ログアウトしました');
+      },
+    });
+  }
+  dialog(`${head}<p style="font-size:14px;color:#555">ログインすると、乗車記録がサーバーに保存され、機種変更をしても、複数の端末でも、同じ記録を使えます。</p>
+    <label>メールアドレス</label><input type="text" id="aMail" inputmode="email" autocomplete="email" autocapitalize="off">
+    <label>パスワード（8 文字以上）</label><input type="password" id="aPw" autocomplete="current-password">
+    <div class="row" style="margin-top:14px"><button class="btn blue" data-a="in">ログイン</button><button class="btn" data-a="up">新規登録</button></div>
+    <div class="actions"><button class="txt" data-a="forgot">パスワードを忘れた</button><button class="txt" data-a="close">閉じる</button></div>`, {
+    async in(b) { const v = cred(); if (!v) return; busy(b, true); try { await cloud.signIn(...v); setAccount(await cloud.currentUser()); showAccount('ログインしました'); } catch (e) { showAccount('', e.message); } },
+    async up(b) {
+      const v = cred(); if (!v) return; busy(b, true);
+      try { const r = await cloud.signUp(...v); if (r.needsConfirm) return showAccount('確認のメールを送りました。メールの中のリンクを開いてから、ログインしてください。'); setAccount(await cloud.currentUser()); showAccount('登録しました'); }
+      catch (e) { showAccount('', e.message); }
+    },
+    async forgot(b) {
+      const mail = $('#aMail').value.trim(); if (!/^\S+@\S+\.\S+$/.test(mail)) return toast('メールアドレスを入力してから押してください', 4000);
+      busy(b, true); try { await cloud.resetPassword(mail); showAccount('パスワードを決め直すためのメールを送りました。'); } catch (e) { showAccount('', e.message); }
+    },
+  });
+}
+function cred() {
+  const mail = $('#aMail').value.trim(), pw = $('#aPw').value;
+  if (!/^\S+@\S+\.\S+$/.test(mail)) { toast('メールアドレスを入力してください', 4000); return null; }
+  if (pw.length < 8) { toast('パスワードは 8 文字以上にしてください', 4000); return null; }
+  return [mail, pw];
+}
+function showNewPassword(err = '') { // パスワードを忘れたときのメールから戻ってきたところ
+  dialog(`<h2>新しいパスワード</h2>${err ? `<p style="color:#c62828">${esc(err)}</p>` : ''}<label>新しいパスワード（8 文字以上）</label><input type="password" id="aPw" autocomplete="new-password">
+    <div class="actions"><button class="txt" data-a="close">やめる</button><button class="btn blue" style="flex:none" data-a="ok">変更する</button></div>`, {
+    async ok(b) { const pw = $('#aPw').value; if (pw.length < 8) return toast('パスワードは 8 文字以上にしてください', 4000); busy(b, true); try { await cloud.setPassword(pw); showAccount('パスワードを変更しました'); } catch (e) { showNewPassword(e.message); } },
+  });
+}
+
+// ---- 位置情報の共有：期限つきのリンクを作り、開いた人に車の現在地を見せる ----
+let share = ls.get('share', null), shareSent = 0; // share = { token, exp }
+if (share) document.body.classList.add('sharing');
+const shareUrl = () => new URL('share.html?t=' + share.token, location.href).href;
+const sharePos = () => ({ lat: me.lat, lng: me.lng, heading: Math.round(heading), status: meter });
+function shareTick(now = false) { // 位置が変わるたびに呼ばれる。送るのは 10 秒に 1 回まで（メーターを押したときはすぐ送る）
+  if (!share) return;
+  if (Date.now() > share.exp) { share = null; ls.set('share', null); document.body.classList.remove('sharing'); return toast('位置情報の共有は、期限が来たので終了しました', 5000); }
+  if (!cloud || !account || !me) return;
+  if (!now && Date.now() - shareSent < 10000) return;
+  shareSent = Date.now(); cloud.updateShare(share.token, sharePos()).catch(e => console.warn('位置を送れません', e));
+}
+async function stopShare() { const t = share.token; share = null; ls.set('share', null); document.body.classList.remove('sharing'); await cloud.stopShare(t); }
+function showShare(err = '') {
+  if (!account) return dialog(`<h2>位置情報を共有</h2><p>位置情報の共有には、ログインが必要です。</p><div class="actions"><button class="txt" data-a="close">閉じる</button><button class="btn blue" style="flex:none" data-a="go">ログインする</button></div>`, { go() { showAccount(); } });
+  const e = err ? `<p style="color:#c62828">${esc(err)}</p>` : '';
+  if (share && Date.now() < share.exp) {
+    const left = Math.max(1, Math.round((share.exp - Date.now()) / 60000));
+    return dialog(`<h2>位置情報を共有中</h2>${e}<p style="font-size:14px;color:#555">このリンクを開いた人は、<b>${hm(share.exp)} まで</b>（あと約 ${left >= 60 ? Math.floor(left / 60) + ' 時間 ' : ''}${left % 60} 分）車の現在地を地図で見られます。</p>
+      <input type="text" id="shUrl" readonly value="${esc(shareUrl())}" onclick="this.select()">
+      <div class="row" style="margin-top:12px"><button class="btn blue" data-a="copy">リンクをコピー</button>${navigator.share ? '<button class="btn" data-a="send">送る</button>' : ''}</div>
+      <div class="actions"><button class="txt" style="color:#c62828" data-a="stop">共有を停止</button><button class="txt" data-a="close">閉じる</button></div>`, {
+      async copy() { try { await navigator.clipboard.writeText(shareUrl()); toast('コピーしました'); } catch { $('#shUrl').select(); toast('リンクを長押ししてコピーしてください', 4000); } },
+      send() { navigator.share({ title: 'タクシーの現在地', text: 'タクシーの現在地をこちらで確認できます', url: shareUrl() }).catch(() => {}); },
+      async stop(b) { busy(b, true); try { await stopShare(); closeDialog(); toast('共有を停止しました。リンクはもう使えません', 4500); } catch (x) { showShare(x.message); } },
+    });
+  }
+  dialog(`<h2>位置情報を共有</h2>${e}<p style="font-size:14px;color:#555">お客様に送るリンクを作ります。リンクを開いた人は、期限まで車の現在地を地図で見られます（アプリを入れてもらう必要はありません）。</p>
+    <label>共有する時間</label><div class="tags" id="shHours"><button data-h="1" class="on">1 時間</button><button data-h="3">3 時間</button><button data-h="12">12 時間</button></div>
+    <p style="font-size:13px;color:#666">リンクを知っている人は誰でも見られます。期限が来るか「共有を停止」を押すと、見られなくなります。乗車記録や売上は共有されません。</p>
+    <div class="actions"><button class="txt" data-a="close">閉じる</button><button class="btn blue" style="flex:none" data-a="start">リンクを作る</button></div>`, {
+    async start(b) {
+      if (!me) return toast('現在地を取得してから、もう一度押してください', 4000);
+      busy(b, true);
+      try { share = await cloud.startShare(account.id, +$('#shHours .on').dataset.h, sharePos()); ls.set('share', share); shareSent = Date.now(); document.body.classList.add('sharing'); showShare(); }
+      catch (x) { showShare(x.message); }
+    },
+  });
+  $('#shHours').onclick = ev => { const b = ev.target.closest('[data-h]'); if (b) document.querySelectorAll('#shHours [data-h]').forEach(x => x.classList.toggle('on', x === b)); };
+}
+
 function showSettings() {
   const chk = (k, t) => `<button data-a="t" data-k="${k}" class="${cfg[k] ? 'on' : ''}">${t}</button>`;
   dialog(`<h2>設定</h2><div class="tags">${chk('voice', '音声案内')}${chk('avoidTolls', '有料道路を使わない')}${chk('avoidHighways', '高速を使わない')}${PRO ? chk('icEdit', 'IC の位置を調整する') : ''}</div>
@@ -682,7 +822,8 @@ function showMenu() {
   const item = (a, ic, t, sub = '') => `<button data-a="${a}"><span>${ic}</span><span>${t}${sub ? `<small>${sub}</small>` : ''}</span></button>`;
   const go = f => () => { closeSheet(); f(); };
   sheet('メニュー', `<div class="menu">${PRO ? item('report', '📒', '営業日報', '売上と乗車件数を自動集計') + item('analysis', '🗺', '営業分析マップ', '売上の出やすい場所・曜日・時間帯') : ''}${item('trips', '🧾', '乗車記録', '走行ルートと料金')}${PRO ? item('explore', '🧭', '探索ナビ', '配車記録から巡回ルートを作成') + item('stats', '📊', '配車統計') : ''}
-    ${PRO ? item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`) + item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`) : ''}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${item('set', '🔧', '設定')}</div>`, {
+    ${PRO ? item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`) + item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`) : ''}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${CLOUD ? item('share', '📡', '位置情報を共有', share ? '共有中（タップで確認・停止）' : 'お客様に現在地のリンクを送る') + item('account', '👤', 'アカウント', account ? esc(account.email) : 'ログインすると記録がサーバーに保存されます') : ''}${item('set', '🔧', '設定')}</div>`, {
+    share: go(showShare), account: go(() => showAccount()),
     report: go(() => showReport()), analysis: go(() => showAnalysis()),
     explore: go(openExplore), trips: go(showTripList), stats: go(showStats), set: go(showSettings),
     fare: go(() => { const c = FC; dialog(`<h2>料金のしくみ</h2><p style="color:#666">${esc(c.name)}の料金（設定で変更できます）</p><p>初乗り <b>${c.baseDist / 1000}km まで ${L.yen(c.base)}</b></p><p>以降 <b>${c.unitDist}m ごとに ${L.yen(c.unit)}</b></p><p>時速 ${c.slowKmh}km 以下のときは <b>${Math.floor(c.slowSec / 60)}分${c.slowSec % 60}秒ごとに ${L.yen(c.unit)}</b>（時間距離併用制）</p><p>迎車 <b>${L.yen(c.pickup)}</b>（1 回の乗車につき 1 度だけ）</p><p style="font-size:13px;color:#666">このアプリの料金はシミュレーションです。実際の運賃は車載メーターの表示に従います。</p><div class="actions"><button class="txt" data-a="close">閉じる</button></div>`); }),
@@ -729,5 +870,5 @@ function initUi() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') meterTick(); else saveActive(); });
   setFollowUi(); updateScale();
 }
-window.__app = { edition: PRO ? 'pro' : 'free', get state() { return { trip, nav, records, me, meter, fare, total: L.fareTotal(fare, FC), fc: FC }; }, onPos: p => onPos(p), cfg };
+window.__app = { edition: PRO ? 'pro' : 'free', sync: () => syncTrips(), trips: () => db.all('trips'), get state() { return { account, share, syncErr, trip, nav, records, me, meter, fare, total: L.fareTotal(fare, FC), fc: FC }; }, onPos: p => onPos(p), cfg };
 boot();
