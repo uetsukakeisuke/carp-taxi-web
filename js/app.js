@@ -339,6 +339,7 @@ function updateCross() {
   if (!map) return;
   const on = !follow && !nav && !pin && $('#sheet').hidden; // 地図を自分で動かしているときだけ出す
   $('#cross').hidden = !on; if (!on) $('#crossMenu').hidden = true;
+  if ($('#crossMenu').hidden) $('#crossDist').style.visibility = '';
   const c = on && me ? ll(map.getCenter()) : null;
   $('#crossDist').hidden = !c;
   if (!c) return crossLine?.setMap(null);
@@ -350,6 +351,7 @@ function crossAction(a) {
   const c = ll(map.getCenter()); $('#crossMenu').hidden = true;
   if (a === 'route') previewRoute(c, '地図で指定した地点');
   if (a === 'info') setPin(c);
+  if (a === 'near') showQuick();
   if (a === 'back') { follow = true; setFollowUi(); if (me) map.panTo(me); }
 }
 
@@ -361,11 +363,58 @@ async function setPin(pos, name = '', address = '') {
   pin = new G.Marker({ map, position: pos, draggable: true, zIndex: 500 }); // ずれていたらドラッグで直せる
   pin.addListener('dragend', e => setPin(ll(e.latLng))); updateCross();
   pinInfo = { pos, name, address: address || await revGeo(pos) };
-  const bar = $('#pinBar');
+  renderPinBar();
+}
+function renderPinBar() {
+  const bar = $('#pinBar'), fav = favIndex(pinInfo.pos) >= 0;
   bar.innerHTML = `<h2><span style="font-size:15px">📍 ${esc(pinInfo.name ? pinInfo.name + '　' : '')}<small style="color:#666;font-weight:400">${esc(pinInfo.address)}</small></span><button data-a="x">✕</button></h2>
-    <div class="row"><button class="btn blue" data-a="nav">ここへナビ</button>${PRO ? '<button class="btn orange" data-a="rec">配車記録を追加</button>' : ''}</div>`;
+    <div class="row"><button class="btn blue" data-a="nav">ここへナビ</button><button class="btn" data-a="fav" style="flex:none;padding:0 14px">${fav ? '★ 登録済み' : '☆ お気に入り'}</button>${PRO ? '<button class="btn orange" data-a="rec">配車記録を追加</button>' : ''}</div>`;
   bar.hidden = false;
-  bar.onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'x') clearPin(); if (a === 'nav') previewRoute(pinInfo.pos, pinInfo.name || pinInfo.address); if (a === 'rec') addRecordDialog(pinInfo.pos, pinInfo.address); };
+  bar.onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'x') clearPin(); if (a === 'nav') previewRoute(pinInfo.pos, pinInfo.name || pinInfo.address); if (a === 'rec') addRecordDialog(pinInfo.pos, pinInfo.address); if (a === 'fav') toggleFav(); };
+}
+
+// ============ お気に入り地点と周辺検索 ============
+// 検索欄を空のままタップすると、周辺検索のボタンとお気に入りの一覧が出る
+let favs = ls.get('favs', []); // [{ name, address, lat, lng }]
+const NEAR = [['parking', '🅿', '駐車場'], ['gas_station', '⛽', 'ガソリン'], ['convenience_store', '🏪', 'コンビニ'], ['public_bathroom', '🚻', 'トイレ'], ['hospital', '🏥', '病院'], ['train_station', '🚉', '駅']];
+const favIndex = p => favs.findIndex(f => L.haversine(f, p) < 15);
+function toggleFav() {
+  const i = favIndex(pinInfo.pos);
+  if (i >= 0) { favs.splice(i, 1); toast('お気に入りから外しました'); }
+  else {
+    if (favs.length >= 50) return toast('お気に入りは 50 件までです。使わないものを外してください', 4500);
+    const name = prompt('お気に入りの名前', pinInfo.name || pinInfo.address); if (name === null) return;
+    favs.unshift({ name: name.trim() || pinInfo.name || pinInfo.address, address: pinInfo.address, lat: pinInfo.pos.lat, lng: pinInfo.pos.lng }); toast('お気に入りに登録しました');
+  }
+  ls.set('favs', favs); renderPinBar();
+}
+const goPlace = r => { follow = false; setFollowUi(); map.setCenter(r.pos); map.setZoom(17); setPin(r.pos, r.name, r.address); };
+function showQuick() {
+  const box = $('#results'); box.hidden = false;
+  box.innerHTML = `<div class="near"><small>周辺を探す</small>${NEAR.map(([t, ic, name]) => `<button data-n="${t}">${ic} ${name}</button>`).join('')}</div>`
+    + (favs.length ? favs.map((f, i) => `<div class="favrow"><button data-f="${i}"><b>★ ${esc(f.name)}</b><small>${esc(f.address)}${me ? '　' + crossDist(L.haversine(me, f)) : ''}</small></button><button data-fx="${i}" aria-label="お気に入りから外す">✕</button></div>`).join('')
+      : '<p class="hint">お気に入りはまだありません。地図で地点を選んで「☆ お気に入り」を押すと、ここからすぐに行き先にできます。</p>');
+  box.onclick = e => {
+    const n = e.target.closest('[data-n]'), f = e.target.closest('[data-f]'), x = e.target.closest('[data-fx]');
+    if (n) return searchNearby(n.dataset.n);
+    if (x) { favs.splice(+x.dataset.fx, 1); ls.set('favs', favs); return showQuick(); }
+    if (f) { box.hidden = true; const v = favs[+f.dataset.f], pos = { lat: v.lat, lng: v.lng }; clearPin(); previewRoute(pos, v.name); } // お気に入りは、選んだらすぐルートを出す
+  };
+}
+// 周辺検索：地図を動かしているときは画面の中央、そうでなければ現在地のまわりを探し、近い順に並べる
+async function searchNearby(type) {
+  const label = NEAR.find(n => n[0] === type)[2], c = (!follow && map ? ll(map.getCenter()) : null) || (me ? { lat: me.lat, lng: me.lng } : ll(map.getCenter()));
+  const box = $('#results'); box.hidden = false; box.innerHTML = '<button>検索中…</button>';
+  let list = [];
+  try {
+    const { Place, SearchNearbyRankPreference } = await G.importLibrary('places'), fields = ['displayName', 'formattedAddress', 'location'];
+    let places;
+    try { ({ places } = await Place.searchNearby({ fields, locationRestriction: { center: c, radius: 2000 }, includedPrimaryTypes: [type], maxResultCount: 10, rankPreference: SearchNearbyRankPreference?.DISTANCE, language: 'ja', region: 'jp' })); }
+    catch (e) { console.warn('周辺検索', e); ({ places } = await Place.searchByText({ textQuery: label, fields, language: 'ja', region: 'jp', maxResultCount: 10, locationBias: c })); } // 使えないときは、言葉での検索に切り替える
+    list = (places || []).map(p => ({ name: p.displayName, address: cleanAddr(p.formattedAddress), pos: ll(p.location) })).map(r => ({ ...r, d: L.haversine(c, r.pos) })).sort((a, b) => a.d - b.d);
+  } catch (e) { console.warn('周辺検索', e); }
+  box.innerHTML = list.length ? list.map((r, i) => `<button data-i="${i}"><b>${esc(r.name)}</b><small>${crossDist(r.d)}　${esc(r.address)}</small></button>`).join('') : `<button>近くに${label}が見つかりませんでした</button>`;
+  box.onclick = e => { const b = e.target.closest('[data-i]'); box.hidden = true; if (b) goPlace(list[+b.dataset.i]); };
 }
 async function searchPlaces(q) {
   const geo = async () => { try { const { results } = await new G.Geocoder().geocode({ address: q, region: 'jp', language: 'ja' }); return results.slice(0, 4).map(r => ({ name: cleanAddr(r.formatted_address), address: '', pos: ll(r.geometry.location) })); } catch { return []; } };
@@ -386,7 +435,7 @@ async function doSearch() {
   const box = $('#results'); box.hidden = false; box.innerHTML = '<button>検索中…</button>';
   const list = await searchPlaces(q);
   box.innerHTML = list.length ? list.map((r, i) => `<button data-i="${i}"><b>${esc(r.name)}</b><small>${esc(r.address)}</small></button>`).join('') : '<button>見つかりませんでした</button>';
-  box.onclick = e => { const b = e.target.closest('[data-i]'); box.hidden = true; if (!b) return; const r = list[+b.dataset.i]; follow = false; setFollowUi(); map.setCenter(r.pos); map.setZoom(17); setPin(r.pos, r.name, r.address); };
+  box.onclick = e => { const b = e.target.closest('[data-i]'); box.hidden = true; if (b) goPlace(list[+b.dataset.i]); };
 }
 function twoPointDialog() {
   dialog(`<h2>2点間のルート</h2><label>出発地（空欄なら現在地）</label><input id="tA" type="text" placeholder="現在地">
@@ -841,6 +890,8 @@ function updateScale() {
 function initUi() {
   $('#btnMenu').onclick = showMenu; $('#btnTwo').onclick = twoPointDialog;
   $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+  const quick = () => { if (!$('#q').value.trim() && !nav) showQuick(); };
+  $('#q').addEventListener('focus', quick); $('#q').addEventListener('input', quick);
   $('#meter').onclick = e => { const b = e.target.closest('[data-m]'); if (b) pressMeter(b.dataset.m); };
   $('#btnFollow').onclick = () => { follow = !follow; setFollowUi(); if (follow && me) { map.panTo(me); map.setZoom(Math.max(map.getZoom() || 16, 16)); } };
   $('#zin').onclick = () => map.setZoom((map.getZoom() || 16) + 1); $('#zout').onclick = () => map.setZoom((map.getZoom() || 16) - 1);
@@ -855,9 +906,9 @@ function initUi() {
   map.addListener('dragstart', () => { follow = false; setFollowUi(); if (nav) nav.follow = false; $('#results').hidden = true; });
   map.addListener('zoom_changed', updateScale); map.addListener('idle', updateScale);
   map.addListener('center_changed', () => { $('#crossMenu').hidden = true; updateCross(); });
-  $('#cross').onclick = () => { $('#crossMenu').hidden = !$('#crossMenu').hidden; };
+  $('#cross').onclick = () => { $('#crossMenu').hidden = !$('#crossMenu').hidden; $('#crossDist').style.visibility = $('#crossMenu').hidden ? '' : 'hidden'; };
   $('#crossMenu').onclick = e => { const a = e.target.closest('[data-c]')?.dataset.c; if (a) crossAction(a); };
-  map.addListener('click', e => { if (nav) return; const p = ll(e.latLng); if (pickResolve) { const r = pickResolve; pickResolve = null; return r(p); } setPin(p); });
+  map.addListener('click', e => { if (nav) return; const p = ll(e.latLng); if (pickResolve) { const r = pickResolve; pickResolve = null; return r(p); } $('#results').hidden = true; setPin(p); });
   // ナビ中のボタン
   $('#navEnd').onclick = () => endNav('ナビを終了しました');
   $('#navMute').onclick = () => { cfg.voice = !cfg.voice; saveCfg(); $('#navMute').textContent = cfg.voice ? '🔊' : '🔇'; if (!cfg.voice) speechSynthesis?.cancel(); };

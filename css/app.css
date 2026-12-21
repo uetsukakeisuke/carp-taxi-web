@@ -202,7 +202,7 @@ body.navi .fare .famount{font-size:26px}body.navi .fare .fsub{display:none}body.
 .crossdist{left:50%;top:calc(50% + 27px);transform:translateX(-50%);color:#e53935;font-size:14px;font-weight:800;white-space:nowrap;pointer-events:none;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 3px #fff,0 0 3px #fff}
 .crossmenu{left:50%;top:50%;width:0;height:0;z-index:6!important}
 .crossmenu button{position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#3fa35e,#14592b);color:#fff;font-size:12px;font-weight:700;line-height:1.25;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.45)}
-.c-route{left:0;top:-66px}.c-info{left:-62px;top:-10px}.c-back{left:62px;top:-10px}
+.c-route{left:0;top:-66px}.c-info{left:-66px;top:0}.c-back{left:66px;top:0}.c-near{left:0;top:66px}
 /* ルート検索結果：候補を横に並べて見比べる */
 .alts{display:flex;gap:6px}
 .alts .alt{flex:1;min-width:0;border-radius:12px;padding:8px 4px;text-align:center}
@@ -217,3 +217,10 @@ body.navi .fare .famount{font-size:26px}body.navi .fare .fsub{display:none}body.
 /* 位置情報を共有している間は、メニューのボタンに赤い印を出す */
 body.sharing #btnMenu::after{content:'';position:absolute;top:4px;right:4px;width:12px;height:12px;border-radius:50%;background:#e53935;border:2px solid #fff}
 .box input[type=number]{font-size:16px}
+/* 検索欄を空でタップしたときに出る、周辺検索のボタンとお気に入りの一覧 */
+.results .near{display:flex;flex-wrap:wrap;gap:6px;padding:10px 10px 12px;border-bottom:1px solid #eee}
+.results .near small{flex:0 0 100%;color:#777;font-size:12px}
+.results .near button{display:inline-block;width:auto;padding:8px 12px;border:1px solid #cfd8dc;border-radius:999px;font-size:14px;background:#f5f7f8}
+.results .favrow{display:flex;border-bottom:1px solid #eee}
+.results .favrow button{border-bottom:0}.results .favrow [data-fx]{width:52px;flex:none;text-align:center;color:#999;font-size:16px}
+.results .hint{margin:0;padding:14px;color:#777;font-size:13px;line-height:1.6}

@@ -132,6 +132,21 @@ with sync_playwright() as p:
     pg.click('#sheet [data-a=x]'); assert pg.locator('#cross').is_visible()
     pg.click('#cross'); pg.click('#crossMenu [data-c=back]'); assert not pg.locator('#cross').is_visible()
     assert pg.evaluate("__ov.filter(o=>o.o.strokeColor==='#e53935'&&o.map).length") == 0
+    # 7.6) 検索欄を空でタップすると、周辺検索とお気に入りが出る
+    pg.once('dialog', lambda d: d.accept('いつもの駐車場'))
+    pg.focus('#q'); pg.wait_for_selector('#results .near'); assert pg.locator('#results .near [data-n]').count() == 6 and 'お気に入りはまだありません' in pg.inner_text('#results'); pg.screenshot(path='/tmp/sim_quick.png')
+    pg.click('#results [data-n=parking]'); pg.wait_for_selector('#results [data-i]'); nr = pg.evaluate('window.__near')
+    assert nr['includedPrimaryTypes'] == ['parking'] and nr['locationRestriction']['radius'] == 2000 and abs(nr['locationRestriction']['center']['lat'] - m0['lat']) < 1e-6   # 追跡中は現在地のまわりを探す
+    rows = pg.locator('#results [data-i]').all_inner_texts(); assert '近い駐車場' in rows[0] and '111m' in rows[0] and '遠い駐車場' in rows[1], rows                      # 近い順に並び、距離が出る
+    pg.locator('#results [data-i]').first.click(); pg.wait_for_selector('#pinBar:not([hidden])'); assert '近い駐車場' in pg.inner_text('#pinBar') and '☆ お気に入り' in pg.inner_text('#pinBar')
+    pg.click('#pinBar [data-a=fav]'); pg.wait_for_function("document.querySelector('#pinBar').innerText.includes('★ 登録済み')"); pg.click('#pinBar [data-a=x]')
+    pg.evaluate("document.querySelector('#q').blur()"); pg.focus('#q'); pg.wait_for_selector('#results .favrow'); assert 'いつもの駐車場' in pg.inner_text('#results .favrow') and 'お気に入りはまだ' not in pg.inner_text('#results')
+    pg.click('#results [data-f="0"]'); pg.wait_for_selector('#sheet [data-a=go]'); assert 'いつもの駐車場' in pg.inner_text('#sheet h2') and pg.locator('#results').is_hidden(); pg.click('#sheet [data-a=x]')   # お気に入りは選ぶとすぐルートが出る
+    pg.reload(); pg.wait_for_function('window.__map && __app.state.me'); pg.focus('#q'); pg.wait_for_selector('#results .favrow'); pg.click('#results [data-fx="0"]'); pg.wait_for_function("document.querySelector('#results').innerText.includes('お気に入りはまだありません')")
+    pg.evaluate('p=>{__map.h.dragstart();__map.setCenter(p)}', {'lat': m0['lat'] + 0.02, 'lng': m0['lng']}); assert pg.locator('#results').is_hidden()
+    pg.click('#cross'); assert pg.locator('#crossDist').evaluate("e=>getComputedStyle(e).visibility") == 'hidden'; pg.screenshot(path='/tmp/sim_cross4.png'); pg.click('#crossMenu [data-c=near]'); pg.wait_for_selector('#results .near')
+    pg.click('#results [data-n=gas_station]'); pg.wait_for_selector('#results [data-i]'); assert abs(pg.evaluate('window.__near.locationRestriction.center.lat') - m0['lat'] - 0.02) < 1e-6   # 地図を動かしているときは画面の中央のまわり
+    pg.locator('#results [data-i]').first.click(); pg.wait_for_selector('#pinBar:not([hidden])'); pg.click('#pinBar [data-a=x]'); pg.click('#btnFollow'); print('favorites / nearby OK')
     # 8) 検索 → ルート → ナビ（ナビ中も料金とボタンが見える）
     pg.fill('#q', '大阪駅'); pg.press('#q', 'Enter'); pg.wait_for_selector('#results [data-i]'); pg.click('#results [data-i="0"]')
     pg.wait_for_selector('#pinBar:not([hidden])'); pg.click('#pinBar [data-a=nav]'); pg.wait_for_selector('#sheet [data-a=go]'); pg.click('#sheet [data-a=go]'); pg.wait_for_function('!!window.__app.state.nav')
