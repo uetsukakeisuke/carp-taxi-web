@@ -69,7 +69,7 @@ def device(b, edition='pro', sb=True):
     c = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
     c.route(SB + '/**', handle); c.route('**/tile.openstreetmap.org/**', lambda r: r.fulfill(status=204, body=''))
     p = c.new_page(); p.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
-    if sb: p.add_init_script(f"window.__SB = {{ url: '{SB}', key: 'sb_publishable_test' }};")
+    p.add_init_script(f"window.__SB = {{ url: '{SB}', key: 'sb_publishable_test' }};" if sb else "window.__SB = { url: '', key: '' };")   # 本物のサーバーには決してつながない
     p.on('pageerror', lambda e: errors.append(str(e))); p.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
     p.goto(URL + '?edition=' + edition); p.wait_for_function('window.__map && __app.state.me'); pump[:] = [p]
     return c, p

@@ -5,5 +5,5 @@ export const MAPS_KEY = '';      // 運営側のキーを入れると、利用�
 
 // 有料版のサーバー（Supabase）。URL と公開用キー（Publishable key）を入れると、ログイン・記録のサーバー保存・位置共有が使える。
 // ここに入れるのは公開してよい鍵だけ（データを守るのはデータベース側の権限設定）。secret / service_role のキーは絶対に入れない。
-export const SUPABASE_URL = '';
-export const SUPABASE_KEY = '';
+export const SUPABASE_URL = 'https://fzahmntkyfssamwxfcek.supabase.co';
+export const SUPABASE_KEY = 'sb_publishable_O73nNKhhur5mMjNqqglBNQ_NEBEyGu0';
