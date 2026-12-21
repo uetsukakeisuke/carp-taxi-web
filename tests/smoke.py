@@ -208,7 +208,7 @@ with sync_playwright() as p:
     ride(False, 500, 0); ride(True, 1500, 0)
     q.click('#btnMenu'); q.click('#sheet [data-a=report]'); q.wait_for_selector('#sheet .kpi'); rp = q.inner_text('#sheet'); print('report:', ' | '.join(l for l in rp.split('\n') if l.strip())[:330])
     g0 = q.evaluate('window.__geo||0'); assert '福島' not in rp and q.locator('#sheet [data-a=addr]').count() == 1           # 日報を開いただけでは住所を問い合わせない
-    q.click('#sheet [data-a=addr]'); q.wait_for_function("document.querySelector('#sheet .list')?.innerText.includes('福島')"); g1 = q.evaluate('window.__geo')
+    q.click('#sheet [data-a=addr]'); q.wait_for_function("document.querySelector('#sheet .list:not(.shift)')?.innerText.includes('福島')"); g1 = q.evaluate('window.__geo')
     assert 1 <= g1 - g0 <= 4 and q.locator('#sheet [data-a=addr]').count() == 0, (g0, g1); q.click('#sheet [data-a=next]'); q.wait_for_function("document.querySelector('#sheet').innerText.includes('この日の乗車記録はありません')"); q.click('#sheet [data-a=prev]'); q.wait_for_function("document.querySelector('#sheet').innerText.includes('福島')")
     assert q.evaluate('window.__geo') == g1; rp = q.inner_text('#sheet'); print('address on demand OK', g0, g1)   # 一度取得した住所は保存され、再取得しない
     assert '¥1,800' in rp and '2 件' in rp and '手上げ（1件）' in rp and 'アプリ（1件）' in rp and '¥600' in rp and '¥1,200' in rp and '¥900' in rp, rp

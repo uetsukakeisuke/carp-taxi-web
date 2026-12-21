@@ -346,9 +346,48 @@ export function salesBy(trips) {
   for (const t of trips) { const d = new Date(t.start.t); for (const x of [hour[d.getHours()], dow[d.getDay()]]) { x.count++; x.sales += t.fare || 0; } }
   return { hour, dow };
 }
-export function reportCsv(trips, startHour = 0) {
+export const PAY_METHODS = ['現金', 'カード', '電子マネー・QR', 'チケット', 'アプリ決済'];
+// 迎車料金と運賃の内訳。金額を手で直した乗車は、直した合計から迎車料金を引いたものを運賃とする。
+export function fareParts(t) {
+  const total = t.fare ?? 0, est = t.fareEst ?? total, pickup = t.pickup ? Math.max(0, est - (t.fareMeter ?? est)) : 0;
+  return { total, pickup: Math.min(pickup, total), meter: total - Math.min(pickup, total), edited: t.fareEst != null && t.fareEst !== total };
+}
+// 手取りの見込み（目安）。売上を税抜きにし、アプリ配車の手数料を引いて、歩合率を掛ける。会社ごとの細かい決まりは反映しない。
+export function takeHome(trips, p = {}) { // p = { rate: 歩合率 %, taxEx: 税抜きで計算するか, appFee: アプリ配車の手数料 % }
+  const rate = Math.min(100, +p.rate); if (!(rate > 0)) return null;
+  let sales = 0, fee = 0;
+  for (const t of trips) { const f = t.fare || 0; sales += f; if (rideCategory(t) === 'app') fee += f * Math.min(100, Math.max(0, +p.appFee || 0)) / 100; }
+  const base = (p.taxEx === false ? sales : sales / 1.1) - fee;
+  return { sales, fee: Math.round(fee), base: Math.round(base), pay: Math.max(0, Math.round(base * rate / 100)), rate };
+}
+// 業務記録の記載事項。旅客自動車運送事業運輸規則 第25条（一般乗用＝タクシーは第3項）が、記録するよう定めている項目。
+// 書式（様式）は法令では決まっておらず、項目がそろっていればよい。記録は 1 年間保存する。
+export const odoDist = shift => { const a = shift?.start?.odo, b = shift?.end?.odo; return a !== '' && b !== '' && a != null && b != null && +b >= +a ? +b - +a : null; };
+export function reportMissing(meta = {}, shift = {}) { // まだ入っていない項目の名前を返す
+  const m = [], has = v => v !== '' && v != null;
+  if (!has(meta.driver)) m.push('運転者の氏名');
+  if (!has(meta.car)) m.push('車両の登録番号');
+  for (const [k, name] of [['start', '業務開始'], ['end', '業務終了']]) {
+    const e = shift[k] || {};
+    if (!has(e.t)) m.push(`${name}の日時`); if (!has(e.address)) m.push(`${name}の地点`); if (!has(e.odo)) m.push(`${name}時の走行距離計`);
+  }
+  if ((shift.breaks || []).some(b => !has(b.e) || !has(b.address))) m.push('休憩・仮眠の終了時刻または地点');
+  return m;
+}
+// 営業日報（業務記録）の CSV。meta と shift を渡すと、法令の記載事項を先頭に付ける。
+export function reportCsv(trips, startHour = 0, meta = null, shift = null, day = '') {
   const q = v => /[",\n]/.test(String(v ?? '')) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? '');
-  const tm = t => { const d = new Date(t); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
-  const rows = trips.map(t => [dayKey(t.start.t, startHour), tm(t.start.t), tm(t.end.t), t.start.address, t.end.address, ((t.meterDist ?? t.dist ?? 0) / 1000).toFixed(2), t.fareMeter ?? t.fare ?? 0, (t.fare ?? 0) - (t.fareMeter ?? t.fare ?? 0), t.fare ?? 0, CATEGORY[rideCategory(t)].label]);
-  return [['営業日', '乗車時刻', '降車時刻', '乗車場所', '降車場所', '走行距離km', '運賃', '迎車料金', '合計', '乗車区分'], ...rows].map(r => r.map(q).join(',')).join('\n');
+  const tm = t => { if (t == null || t === '') return ''; const d = new Date(t); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+  const dt = t => t == null || t === '' ? '' : `${dayKey(t, 0)} ${tm(t)}`;
+  const rows = trips.map((t, i) => { const f = fareParts(t); return [i + 1, dayKey(t.start.t, startHour), tm(t.start.t), tm(t.end.t), t.start.address, t.end.address, ((t.meterDist ?? t.dist ?? 0) / 1000).toFixed(2), f.meter, f.pickup, f.total, CATEGORY[rideCategory(t)].label, t.payMethod || '']; });
+  const sum = trips.reduce((a, t) => a + (t.fare || 0), 0), km = trips.reduce((a, t) => a + (t.meterDist ?? t.dist ?? 0), 0) / 1000;
+  const body = [['回', '営業日', '乗車時刻', '降車時刻', '乗車場所', '降車場所', '実車距離km', '運賃', '迎車料金', '合計', '乗車区分', '決済方法'], ...rows, ['合計', '', '', '', '', '', km.toFixed(2), '', '', sum, `${trips.length}回`, '']];
+  if (!meta && !shift) return body.map(r => r.map(q).join(',')).join('\n');
+  const s = shift || {}, m = meta || {}, od = odoDist(s);
+  const head = [['業務記録（乗務日報）'], ['営業日', day || (trips[0] ? dayKey(trips[0].start.t, startHour) : '')], ['事業者名', m.company || ''], ['運転者の氏名', m.driver || ''], ['車両の登録番号', m.car || ''],
+    ['', '日時', '地点', '走行距離計km'], ['業務開始', dt(s.start?.t), s.start?.address || '', s.start?.odo ?? ''], ['業務終了', dt(s.end?.t), s.end?.address || '', s.end?.odo ?? ''],
+    ['業務に従事した距離km', od ?? ''], ['主な経過地点', '旅客が乗車した区間（下の表）のとおり'],
+    ...((s.breaks || []).length ? s.breaks.map((b, i) => [`休憩・仮眠${i + 1}`, `${dt(b.s)}〜${tm(b.e)}`, b.address || '']) : [['休憩・仮眠', 'なし']]),
+    ['業務の交替', s.swap || 'なし'], ['睡眠施設の利用', s.sleep || 'なし'], ['事故・著しい遅延などの異常（概要と原因）', s.incident || 'なし'], [], ['旅客が乗車した区間']];
+  return [...head, ...body].map(r => r.map(q).join(',')).join('\n');
 }

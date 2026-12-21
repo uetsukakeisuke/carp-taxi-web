@@ -132,8 +132,8 @@ console.log('logic: fare tests passed');
   assert.equal(L.rideCategory({ pickup: true }), 'app'); assert.equal(L.rideCategory({}), 'street');
   const h = L.heatCells(L.filterTrips(trips)); assert.equal(h.length, 2); assert.deepEqual([h[0].n, h[0].pct, h[0].sales, h[1].n, h[1].pct], [4, 100, 6000, 1, 25]);
   const by = L.salesBy(L.filterTrips(trips)); assert.deepEqual([by.hour[9].sales, by.hour[12].sales, by.hour[1].count, by.dow[2].sales, by.dow[3].sales], [1200, 2400, 1, 5400, 3600]);
-  const csv = L.reportCsv(d8).split('\n'); assert.equal(csv.length, 4); assert.equal(csv[0], '営業日,乗車時刻,降車時刻,乗車場所,降車場所,走行距離km,運賃,迎車料金,合計,乗車区分');
-  assert.equal(csv[2], '2026-12-08,12:30,12:45,乗車地,"降車地, 1F",2.00,2000,400,2400,アプリ');
+  const csv = L.reportCsv(d8).split('\n'); assert.equal(csv.length, 5); assert.equal(csv[0], '回,営業日,乗車時刻,降車時刻,乗車場所,降車場所,実車距離km,運賃,迎車料金,合計,乗車区分,決済方法');
+  assert.equal(csv[2], '2,2026-12-08,12:30,12:45,乗車地,"降車地, 1F",2.00,2000,400,2400,アプリ,'); assert.ok(csv[4].startsWith('合計,') && csv[4].endsWith('3回,'));
 }
 console.log('logic: report tests passed');
 // ---- 料金の地域切替と自由設定 ----
@@ -152,3 +152,33 @@ console.log('logic: report tests passed');
   const f = L.newFare(); f.started = true; f.pickup = true; assert.equal(L.fareTotal(f, L.fareConfig({ preset: 'tokyo', pickup: 500 })), 1000);
 }
 console.log('logic: fare preset tests passed');
+// ---- 業務記録の記載事項、金額の修正、手取りの見込み ----
+{
+  const T = (h, m) => new Date(2026, 11, 21, h, m).getTime();
+  const rides = [
+    { start: { t: T(9, 0), address: '梅田' }, end: { t: T(9, 20), address: '難波' }, meterDist: 4000, fare: 1900, fareMeter: 1900, payMethod: '現金' },
+    { start: { t: T(10, 0), address: '難波' }, end: { t: T(10, 30), address: '天王寺' }, meterDist: 5000, fare: 3000, fareEst: 2700, fareMeter: 2300, pickup: true, category: 'app', payMethod: 'アプリ決済' },   // 合計を 2,700 → 3,000 円に直した乗車
+  ];
+  assert.deepEqual(L.fareParts(rides[0]), { total: 1900, pickup: 0, meter: 1900, edited: false });
+  assert.deepEqual(L.fareParts(rides[1]), { total: 3000, pickup: 400, meter: 2600, edited: true });                         // 迎車料金はそのまま、差額は運賃に入れる
+  assert.deepEqual(L.fareParts({ fare: 2400, fareMeter: 2000, pickup: true }), { total: 2400, pickup: 400, meter: 2000, edited: false });   // 以前の記録（fareEst なし）もそのまま読める
+  // 手取りの見込み：（売上 ÷ 1.1 − アプリ手数料）× 歩合率
+  assert.equal(L.takeHome(rides, {}), null); assert.equal(L.takeHome(rides, { rate: 0 }), null);                             // 歩合率が無ければ出さない
+  assert.deepEqual(L.takeHome(rides, { rate: 60 }), { sales: 4900, fee: 0, base: 4455, pay: 2673, rate: 60 });
+  assert.deepEqual(L.takeHome(rides, { rate: 60, taxEx: false, appFee: 10 }), { sales: 4900, fee: 300, base: 4600, pay: 2760, rate: 60 });
+  assert.equal(L.takeHome(rides, { rate: 250 }).rate, 100);
+  // 記載事項のチェック
+  const meta = { company: 'テスト交通', driver: '山田太郎', car: 'なにわ 500 あ 12-34' };
+  const shift = { start: { t: T(8, 30), address: '営業所', odo: 120000 }, end: { t: T(18, 0), address: '営業所', odo: 120185 }, breaks: [{ s: T(12, 0), e: T(12, 45), address: '中之島' }], incident: '' };
+  assert.deepEqual(L.reportMissing(meta, shift), []); assert.equal(L.odoDist(shift), 185);
+  assert.deepEqual(L.reportMissing({}, {}), ['運転者の氏名', '車両の登録番号', '業務開始の日時', '業務開始の地点', '業務開始時の走行距離計', '業務終了の日時', '業務終了の地点', '業務終了時の走行距離計']);
+  assert.deepEqual(L.reportMissing(meta, { ...shift, end: { t: T(18, 0), address: '営業所', odo: '' }, breaks: [{ s: T(12, 0), address: '中之島' }] }), ['業務終了時の走行距離計', '休憩・仮眠の終了時刻または地点']);
+  assert.equal(L.odoDist({ start: { odo: 100 }, end: { odo: 90 } }), null); assert.equal(L.odoDist({ start: { odo: 0 }, end: { odo: 12.5 } }), 12.5);
+  const c = L.reportCsv(rides, 0, meta, shift, '2026-12-21').split('\n');
+  assert.equal(c[0], '業務記録（乗務日報）'); assert.equal(c[1], '営業日,2026-12-21'); assert.equal(c[3], '運転者の氏名,山田太郎'); assert.equal(c[4], '車両の登録番号,なにわ 500 あ 12-34');
+  assert.equal(c[6], '業務開始,2026-12-21 08:30,営業所,120000'); assert.equal(c[7], '業務終了,2026-12-21 18:00,営業所,120185'); assert.equal(c[8], '業務に従事した距離km,185');
+  assert.equal(c[10], '休憩・仮眠1,2026-12-21 12:00〜12:45,中之島'); assert.equal(c[13], '事故・著しい遅延などの異常（概要と原因）,なし');
+  const r0 = c.indexOf('旅客が乗車した区間'); assert.ok(c[r0 + 1].startsWith('回,営業日,乗車時刻'));
+  assert.equal(c[r0 + 3], '2,2026-12-21,10:00,10:30,難波,天王寺,5.00,2600,400,3000,アプリ,アプリ決済'); assert.equal(c[r0 + 4], '合計,,,,,,9.00,,,4900,2回,');
+}
+console.log('logic: report / take-home tests passed');

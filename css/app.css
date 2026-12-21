@@ -64,7 +64,7 @@ body.nolegend .legend{display:none}
 .box{background:#f1f3ec;border-radius:22px;padding:20px;width:100%;max-width:420px;max-height:88vh;overflow:auto}
 .box h2{margin:0 0 12px;font-size:21px;font-weight:500}
 .box label{display:block;font-size:13px;color:#777;margin:10px 0 4px}
-.box input[type=text],.box input[type=time],.box input[type=password],.box textarea,.box select{width:100%;font-size:17px;padding:12px;border:1.5px solid #888;border-radius:8px;background:transparent}
+.box input[type=text],.box input[type=time],.box input[type=password],.box input[type=number],.box input[type=datetime-local],.box textarea,.box select{width:100%;font-size:17px;padding:12px;border:1.5px solid #888;border-radius:8px;background:transparent}
 .addr{background:#fff;border-radius:10px;padding:12px;font-size:15px}
 .tags{display:flex;gap:6px;flex-wrap:wrap}
 .tags button{background:#fff;border:1.5px solid #bbb;border-radius:999px;padding:7px 12px;font-size:14px}
@@ -216,7 +216,6 @@ body.navi .fare .famount{font-size:26px}body.navi .fare .fsub{display:none}body.
 #dialogBox{max-height:calc(100dvh - 32px);overflow-y:auto}
 /* 位置情報を共有している間は、メニューのボタンに赤い印を出す */
 body.sharing #btnMenu::after{content:'';position:absolute;top:4px;right:4px;width:12px;height:12px;border-radius:50%;background:#e53935;border:2px solid #fff}
-.box input[type=number]{font-size:16px}
 /* 検索欄を空でタップしたときに出る、周辺検索のボタンとお気に入りの一覧 */
 .results .near{display:flex;flex-wrap:wrap;gap:6px;padding:10px 10px 12px;border-bottom:1px solid #eee}
 .results .near small{flex:0 0 100%;color:#777;font-size:12px}
@@ -224,3 +223,31 @@ body.sharing #btnMenu::after{content:'';position:absolute;top:4px;right:4px;widt
 .results .favrow{display:flex;border-bottom:1px solid #eee}
 .results .favrow button{border-bottom:0}.results .favrow [data-fx]{width:52px;flex:none;text-align:center;color:#999;font-size:16px}
 .results .hint{margin:0;padding:14px;color:#777;font-size:13px;line-height:1.6}
+/* 支払のあとに出る「金額を直す」 */
+.ffix{font-size:13px;font-weight:700;color:#fff;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.5);border-radius:999px;padding:5px 12px}
+/* 営業日報：手取りの見込み、業務記録 */
+.kpi.take b{color:#1b7a3a}
+.sheet .note{font-size:12.5px;color:#666;margin:4px 2px 0;line-height:1.5}.sheet .note.warn{color:#c62828;font-weight:700}.sheet .note.ok{color:#1b7a3a;font-weight:700}
+.list.shift>div b{font-size:14px}
+#dialogBox h3{font-size:15px;margin:16px 0 0;padding-top:10px;border-top:1px solid #ddd}
+#dialogBox .brk{display:flex;align-items:center;gap:8px;font-size:14px;padding:6px 0}#dialogBox .brk span{flex:1}#dialogBox .brk button{width:36px;height:32px;border:1px solid #ccc;border-radius:8px;background:#fff;color:#888}
+#sPayBox{display:grid;grid-template-columns:1fr 110px;gap:6px 10px;align-items:center;margin-top:6px}#sPayBox label{margin:0;font-size:14px}
+#sPayBox input{width:100%;box-sizing:border-box;font-size:16px;padding:8px;border:1px solid #bbb;border-radius:8px;text-align:right;background:#fff}
+/* 営業日報の印刷：画面のほかの部品を隠して、業務記録だけを A4 に出す */
+#print{display:none}
+@media print{
+  @page{size:A4;margin:12mm}
+  html,body{background:#fff!important;height:auto!important;overflow:visible!important}
+  body>*:not(#print){display:none!important}
+  #print{display:block!important;color:#000;font-size:10.5pt;line-height:1.45;font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif}
+  #print h1{font-size:15pt;margin:0;text-align:center}#print .pd{text-align:center;margin:2pt 0 8pt}
+  #print h2{font-size:11.5pt;margin:12pt 0 4pt}
+  #print table{width:100%;border-collapse:collapse}#print th,#print td{border:.6pt solid #000;padding:3pt 5pt;text-align:left;vertical-align:top}
+  #print .ph th{width:34%;background:#eee;font-weight:600}
+  #print .pr{font-size:9pt}#print .pr td:nth-child(n+10){white-space:nowrap}#print .pr th{background:#eee;text-align:center;white-space:nowrap}#print .pr td:nth-child(n+6):nth-child(-n+9){text-align:right;white-space:nowrap}
+  #print tfoot td{font-weight:700}#print .pn{font-size:8.5pt;margin-top:8pt}
+  #print tr{page-break-inside:avoid}
+}
+.box label.chk{display:flex;align-items:center;gap:8px;font-weight:400;font-size:14px;margin-top:10px}.box label.chk input{width:20px!important;height:20px;flex:none}
+.box input{box-sizing:border-box}
+#sFareBox input,#sPayBox input{font-size:16px;padding:8px;border:1px solid #bbb}

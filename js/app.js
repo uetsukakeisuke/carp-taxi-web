@@ -20,7 +20,7 @@ const db = (() => { // 走行ルートは容量が大きいので IndexedDB に�
   return { put: (s, v) => tx(s, 'readwrite', o => o.put(v)), all: s => tx(s, 'readonly', o => o.getAll()), del: (s, id) => tx(s, 'readwrite', o => o.delete(id)) };
 })();
 
-const cfg = Object.assign({ key: '', mapId: '', avoidTolls: false, avoidHighways: false, voice: true, legend: true, ic: false, traffic: false, icEdit: false, dayStart: 0, fare: { preset: 'osaka', custom: {}, pickup: null } }, ls.get('cfg', {}));
+const cfg = Object.assign({ key: '', mapId: '', avoidTolls: false, avoidHighways: false, voice: true, legend: true, ic: false, traffic: false, icEdit: false, dayStart: 0, fare: { preset: 'osaka', custom: {}, pickup: null }, report: { company: '', driver: '', car: '' }, pay: { rate: '', taxEx: true, appFee: '' } }, ls.get('cfg', {}));
 let FC = L.fareConfig(cfg.fare); // いま使っている料金表（地域や自由設定で変わる）
 const saveCfg = () => ls.set('cfg', cfg);
 // 一般向け（無料版）では、配車記録・探索ナビ・高速 IC ハイライトなどドライバー向けの機能を出さない
@@ -178,10 +178,12 @@ function updateFare() {
   $('#fare').className = 'fare ' + meter;
   $('#fState').textContent = { vacant: '空車', occupied: '実車', pay: '合計', pickup: '迎車' }[meter];
   $('#fPick').hidden = !fare.pickup;
-  $('#fAmount').textContent = L.yen(L.fareTotal(fare, FC));
+  const total = L.fareTotal(fare, FC), fixed = meter === 'pay' && fare.actual != null;
+  $('#fAmount').textContent = L.yen(fixed ? fare.actual : total);
+  $('#fFix').hidden = !(PRO && meter === 'pay');
   $('#fDist').textContent = (fare.dist / 1000).toFixed(1) + 'km';
   $('#fTime').textContent = mmss(fare.runSec);
-  $('#fNote').textContent = meter === 'pay' && fare.pickup ? `運賃 ${L.yen(L.fareMeter(fare, FC))} ＋ 迎車 ${L.yen(FC.pickup)}`
+  $('#fNote').textContent = fixed ? `修正済み（アプリの計算 ${L.yen(total)}）${fare.payMethod ? '・' + fare.payMethod : ''}` : meter === 'pay' && fare.payMethod && !fare.pickup ? fare.payMethod : meter === 'pay' && fare.pickup ? `運賃 ${L.yen(L.fareMeter(fare, FC))} ＋ 迎車 ${L.yen(FC.pickup)}`
     : meter === 'occupied' ? `次の加算まで ${Math.max(1, Math.round(L.fareToNext(fare, FC)))}m` : '';
 }
 function setStatusUi() {
@@ -215,7 +217,7 @@ function meterTick() {
 async function finishTrip() { // 乗車 1 件を保存する（走行ルート、運賃、乗車区分）
   const t = trip; if (!t) return;
   t.events = L.detectTurns(t.pts); t.dist = L.pathDistance(t.pts);
-  t.fare = L.fareTotal(fare, FC); t.fareMeter = L.fareMeter(fare, FC); t.fareRule = FC.name; t.pickup = fare.pickup; t.category = fare.pickup ? 'app' : 'street';
+  t.fareEst = L.fareTotal(fare, FC); t.fare = fare.actual ?? t.fareEst; t.payMethod = fare.payMethod || ''; t.fareMeter = L.fareMeter(fare, FC); t.fareRule = FC.name; t.pickup = fare.pickup; t.category = fare.pickup ? 'app' : 'street';
   t.meterDist = fare.dist; t.runSec = fare.runSec; t.slowSec = fare.slowSec;
   await saveTrip(t);
 }
@@ -233,7 +235,7 @@ async function pressMeter(to) {
     if (to === 'occupied' && meter === 'pay') {          // 支払のあとの実車：止めた時点の料金から加算を再開
       const now = Date.now(); fare.lastT = now;
       if (me) { fare.lastPos = { lat: me.lat, lng: me.lng }; trip.pts.push({ lat: me.lat, lng: me.lng, acc: me.acc, t: now }); tripLine?.getPath().push(new G.LatLng(me.lat, me.lng)); }
-      trip.end = null; toast('料金の加算を再開しました');
+      trip.end = null; delete fare.actual; delete fare.payMethod; toast('料金の加算を再開しました');
     } else if (to === 'occupied') {                      // 実車：ルートの記録と料金の加算を始める
       const fix = await measure(); if (!fix) return;
       trip = { id: 't' + Date.now(), start: { ...fix, address: '' }, pts: [pt(fix)], end: null };
@@ -251,6 +253,25 @@ async function pressMeter(to) {
     }
     meter = to; saveActive(); setStatusUi();
   } finally { meterBusy = false; $('#meter').classList.remove('busy'); }
+}
+// 金額と決済方法の入力。車載メーターの金額と違ったときに、実際に受け取った合計へ直す
+function fareDialog({ amount, est, method }, save) {
+  dialog(`<h2>金額と決済方法</h2><p style="font-size:14px;color:#555">アプリの計算は ${L.yen(est)} です。車載メーターの金額と違うときは、実際の合計を入れてください。</p>
+    <label>実際の合計（円）</label><input type="number" id="fxAmt" inputmode="numeric" value="${amount}">
+    <label>決済方法</label><div class="tags" id="fxPay">${L.PAY_METHODS.map(m => `<button data-p="${m}" class="${m === method ? 'on' : ''}">${m}</button>`).join('')}</div>
+    <div class="actions" style="justify-content:flex-start"><button class="txt" data-a="reset">アプリの計算に戻す</button></div>
+    <div class="actions"><button class="txt" data-a="close">キャンセル</button><button class="btn blue" style="flex:none" data-a="ok">保存</button></div>`, {
+    ok() {
+      const v = $('#fxAmt').value.trim(), n = Math.round(+v); if (v === '' || !Number.isFinite(n) || n < 0 || n > 1000000) return toast('金額を数字で入れてください', 4000);
+      const method = $('#fxPay .on')?.dataset.p || ''; closeDialog(); save({ amount: n, method });
+    },
+    reset() { const method = $('#fxPay .on')?.dataset.p || ''; closeDialog(); save({ amount: null, method }); },
+  });
+  $('#fxPay').onclick = e => { const b = e.target.closest('[data-p]'); if (b) document.querySelectorAll('#fxPay [data-p]').forEach(x => x.classList.toggle('on', x === b && !b.classList.contains('on'))); };
+}
+function fixActiveFare() {
+  const est = L.fareTotal(fare, FC);
+  fareDialog({ amount: fare.actual ?? est, est, method: fare.payMethod || '' }, r => { fare.actual = r.amount == null || r.amount === est ? null : r.amount; fare.payMethod = r.method; saveActive(); updateFare(); });
 }
 function trackTrip(p) {
   if (!trip || !L.acceptPoint(trip.pts[trip.pts.length - 1], p)) return;
@@ -276,8 +297,10 @@ function showTrip(t) {
   const ev = (t.events || []).map(e => `<div><small>${hms(e.t)}</small>　${e.dir}</div>`).join('');
   sheet('乗車記録', `<div class="list"><div><b>乗車 ${hms(t.start.t)}</b><small><span id="adS">${esc(t.start.address)}</span>（精度 約${Math.round(t.start.acc || 0)}m）</small></div>
     <div><b>降車 ${hms(t.end.t)}</b><small><span id="adE">${esc(t.end.address)}</span>（精度 約${Math.round(t.end.acc || 0)}m）</small></div>
-    <div><b>${t.fare != null ? `${L.yen(t.fare)}　` : ''}${L.fmtDist(t.meterDist ?? t.dist ?? 0)}・${L.fmtDur((t.end.t - t.start.t) / 1000)}</b>${t.fare != null ? `<small>${t.pickup ? `アプリ配車（運賃 ${L.yen(t.fareMeter)} ＋ 迎車 ${L.yen(t.fare - t.fareMeter)}）` : '手上げ'}</small>` : ''}<small>曲がり角 ${(t.events || []).length} か所（地図の点をタップすると通過時刻）</small></div>${ev ? `<div>${ev}</div>` : ''}</div>
+    <div><b>${t.fare != null ? `${L.yen(t.fare)}　` : ''}${L.fmtDist(t.meterDist ?? t.dist ?? 0)}・${L.fmtDur((t.end.t - t.start.t) / 1000)}</b>${t.fare != null ? `<small>${t.pickup ? `アプリ配車（運賃 ${L.yen(L.fareParts(t).meter)} ＋ 迎車 ${L.yen(L.fareParts(t).pickup)}）` : '手上げ'}${t.payMethod ? '・' + esc(t.payMethod) : ''}${L.fareParts(t).edited ? `・金額を修正済み（アプリの計算 ${L.yen(t.fareEst)}）` : ''}</small>` : ''}<small>曲がり角 ${(t.events || []).length} か所（地図の点をタップすると通過時刻）</small></div>${ev ? `<div>${ev}</div>` : ''}</div>
+    ${PRO && t.fare != null ? '<div class="row"><button class="btn" data-a="fix">金額・決済を直す</button></div>' : ''}
     <div class="row"><button class="btn" data-a="csv">CSV で保存</button><button class="btn red" data-a="del">削除</button></div>`, {
+    fix() { fareDialog({ amount: t.fare, est: t.fareEst ?? t.fare, method: t.payMethod || '' }, async r => { if (t.fareEst == null) t.fareEst = t.fare; t.fare = r.amount ?? t.fareEst; t.payMethod = r.method; await saveTrip(t); showTrip(t); toast('保存しました'); }); },
     csv() { download(`trip_${t.id}.csv`, '時刻,緯度,経度,精度m\n' + t.pts.map(p => `${new Date(p.t).toISOString()},${p.lat},${p.lng},${Math.round(p.acc || 0)}`).join('\n'), 'text/csv'); },
     async del() { await db.del('trips', t.id); if (CLOUD) { ls.set('tomb', [...ls.get('tomb', []), t.id]); syncTrips(); } closeSheet(); toast('削除しました'); },
   }, clearTripOverlays, true);
@@ -608,21 +631,105 @@ async function drawIc() {
 const allTrips = async () => (await db.all('trips')).filter(t => t.start && t.end).sort((a, b) => a.start.t - b.start.t);
 const catTag = t => { const c = L.CATEGORY[L.rideCategory(t)]; return `<span class="tag" style="background:${c.color}">${c.label}</span>`; };
 const catBars = s => ['street', 'app'].map(k => `<div class="catrow"><span>${L.CATEGORY[k].label}（${s[k].count}件）</span><b>${L.yen(s[k].sales)}</b></div><div class="catbar"><i style="width:${s.sales ? s[k].sales / s.sales * 100 : 0}%;background:${L.CATEGORY[k].color}"></i></div>`).join('');
+// ============ 営業日報（業務記録）============
+// 旅客自動車運送事業運輸規則 第25条がタクシーに記録を求めている項目（運転者、車両、業務の開始・終了の地点と日時、
+// 走行距離計、休憩・仮眠、異常、旅客が乗車した区間）をそろえる。書式は法令では決まっていない。
+const shifts = ls.get('shifts', {}); // 営業日ごとの業務記録 { start, end, breaks, swap, sleep, incident }
+const readShift = day => shifts[day] || { breaks: [] };
+function writeShift(day, sh) { shifts[day] = sh; const keys = Object.keys(shifts).sort(); while (keys.length > 400) delete shifts[keys.shift()]; ls.set('shifts', shifts); }
+const toLocal = t => t ? new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+const fromLocal = v => v ? new Date(v).getTime() : '';
+const mdhm = t => t ? `${md(t)} ${hm(t)}` : '';
+const odoText = o => o === '' || o == null ? '' : `${(+o).toLocaleString('ja-JP')}km`;
+async function stampNow() { const fix = await measure(); if (!fix) return null; return { t: Date.now(), lat: fix.lat, lng: fix.lng, address: await revGeo(fix) }; }
+function askOdo(title, done) {
+  dialog(`<h2>${title}</h2><p style="font-size:14px;color:#555">車の走行距離計（オドメーター）の数字を入れてください。</p><label>走行距離計（km）</label><input type="number" id="odo" inputmode="decimal">
+    <div class="actions"><button class="txt" data-a="later">あとで入れる</button><button class="btn blue" style="flex:none" data-a="ok">保存</button></div>`, {
+    ok() { const v = $('#odo').value.trim(); if (v === '' || !(+v >= 0)) return toast('数字で入れてください', 4000); closeDialog(); done(+v); },
+    later() { closeDialog(); done(''); },
+  });
+}
 async function showReport(day = L.dayKey(Date.now(), cfg.dayStart)) {
   const list = L.filterTrips(await allTrips(), { from: day, to: day, startHour: cfg.dayStart }), s = L.summarize(list);
+  const sh = readShift(day), today = day === L.dayKey(Date.now(), cfg.dayStart), miss = L.reportMissing(cfg.report, sh), od = L.odoDist(sh), th = L.takeHome(list, cfg.pay);
+  const open = (sh.breaks || []).find(b => !b.e), at = e => e?.t ? `${mdhm(e.t)}　${esc(e.address || '地点未記入')}${e.odo !== '' && e.odo != null ? `　距離計 ${odoText(e.odo)}` : ''}` : '未記録';
   sheet('営業日報', `<div class="daynav"><button data-a="prev">◀</button><b>${L.dayLabel(day)}</b><button data-a="next">▶</button></div>
     <div class="kpi"><div><small>売上</small><b>${L.yen(s.sales)}</b></div><div><small>乗車件数</small><b>${s.count} 件</b></div></div>
     <div class="kpi sub"><div><small>実車距離</small><b>${(s.dist / 1000).toFixed(1)}km</b></div><div><small>実車時間</small><b>${s.runSec ? L.fmtDur(s.runSec) : '0分'}</b></div><div><small>1件あたり</small><b>${L.yen(s.count ? s.sales / s.count : 0)}</b></div></div>
+    ${th ? `<div class="kpi sub take"><div><small>手取りの見込み</small><b>${L.yen(th.pay)}</b></div><div><small>${cfg.pay.taxEx === false ? '売上' : '税抜売上'}${th.fee ? '−手数料' : ''}</small><b>${L.yen(th.base)}</b></div><div><small>歩合率</small><b>${th.rate}%</b></div></div><p class="note">手取りの見込みは目安です（${cfg.pay.taxEx === false ? '売上' : '売上 ÷ 1.1'}${th.fee ? ` − アプリ配車の手数料 ${L.yen(th.fee)}` : ''}）× ${th.rate}%。</p>`
+      : '<p class="note">手取りの見込みを出すには、設定で歩合率を入れてください。</p>'}
     <h3>乗車区分別売上</h3>${catBars(s)}
-    <h3>乗車の一覧</h3>${list.length ? `<div class="list">${list.map(t => `<button data-a="open" data-id="${t.id}"><b>${hm(t.start.t)} → ${hm(t.end.t)}　${L.yen(t.fare || 0)}　${catTag(t)}</b><small>${t.start.address && t.end.address ? `${esc(t.start.address)} → ${esc(t.end.address)}　` : ''}${L.fmtDist(t.meterDist ?? t.dist ?? 0)}</small></button>`).join('')}</div>` : '<p>この日の乗車記録はありません。</p>'}
+    <h3>業務記録（法令の記載事項）</h3>
+    <div class="list shift"><div><b>運転者・車両</b><small>${esc(cfg.report.driver || '運転者 未記入')}　${esc(cfg.report.car || '車両の登録番号 未記入')}${cfg.report.company ? '　' + esc(cfg.report.company) : ''}</small></div>
+      <div><b>業務開始</b><small>${at(sh.start)}</small></div><div><b>業務終了</b><small>${at(sh.end)}</small></div>
+      <div><b>業務に従事した距離</b><small>${od != null ? odoText(od) : '走行距離計の開始・終了を入れると出ます'}</small></div>
+      <div><b>休憩・仮眠</b><small>${(sh.breaks || []).length ? sh.breaks.map(b => `${hm(b.s)}〜${b.e ? hm(b.e) : '（休憩中）'}　${esc(b.address || '')}`).join('<br>') : 'なし'}</small></div>
+      <div><b>事故・著しい遅延などの異常</b><small>${esc(sh.incident || 'なし')}</small></div></div>
+    <p class="note ${miss.length ? 'warn' : 'ok'}">${miss.length ? '未記入：' + miss.join('、') : '記載事項はそろっています。'}</p>
+    ${today ? `<div class="row">${!sh.start?.t ? '<button class="btn blue" data-a="sStart">業務開始を記録</button>' : !sh.end?.t ? `<button class="btn" data-a="sBreak">${open ? '休憩を終了' : '休憩を開始'}</button><button class="btn blue" data-a="sEnd">業務終了を記録</button>` : ''}</div>` : ''}
+    <div class="row"><button class="btn" data-a="sEdit">記載事項を編集</button><button class="btn" data-a="print">印刷・PDF</button></div>
+    <h3>旅客が乗車した区間</h3>${list.length ? `<div class="list">${list.map(t => `<button data-a="open" data-id="${t.id}"><b>${hm(t.start.t)} → ${hm(t.end.t)}　${L.yen(t.fare || 0)}　${catTag(t)}</b><small>${t.start.address && t.end.address ? `${esc(t.start.address)} → ${esc(t.end.address)}　` : ''}${L.fmtDist(t.meterDist ?? t.dist ?? 0)}${t.payMethod ? '　' + esc(t.payMethod) : ''}</small></button>`).join('')}</div>` : '<p>この日の乗車記録はありません。</p>'}
     ${needAddr(list) ? '<div class="row"><button class="btn" data-a="addr">📍 乗車地・降車地の住所を表示</button></div>' : ''}
     <div class="row"><button class="btn blue" data-a="map">🗺 地図で見る</button><button class="btn" data-a="csv">CSV で保存</button></div>`, {
     async addr() { toast('住所を取得中…'); await fillAddr(list); showReport(day); },
     prev() { showReport(L.shiftDay(day, -1)); }, next() { showReport(L.shiftDay(day, 1)); },
     open(b) { showTrip(list.find(t => t.id === b.dataset.id)); },
     map() { showAnalysis({ range: 'day', from: day, to: day }); },
-    async csv() { if (needAddr(list)) { toast('住所を取得中…'); await fillAddr(list); } download(`eigyo_nippo_${day}.csv`, '﻿' + L.reportCsv(list, cfg.dayStart), 'text/csv'); },
+    async csv() { if (needAddr(list)) { toast('住所を取得中…'); await fillAddr(list); } download(`eigyo_nippo_${day}.csv`, '\ufeff' + L.reportCsv(list, cfg.dayStart, cfg.report, readShift(day), day), 'text/csv'); },
+    async sStart() { const st = await stampNow(); if (!st) return; askOdo('業務開始', odo => { writeShift(day, { ...readShift(day), start: { ...st, odo } }); showReport(day); toast('業務開始を記録しました'); }); },
+    async sEnd() {
+      const st = await stampNow(); if (!st) return;
+      askOdo('業務終了', odo => { const cur = readShift(day); (cur.breaks || []).forEach(b => { if (!b.e) b.e = st.t; }); writeShift(day, { ...cur, end: { ...st, odo } }); showReport(day); toast('業務終了を記録しました'); });
+    },
+    async sBreak() {
+      const cur = readShift(day), b = (cur.breaks || []).find(x => !x.e);
+      if (b) { b.e = Date.now(); writeShift(day, cur); showReport(day); return toast('休憩の終了を記録しました'); }
+      const st = await stampNow(); if (!st) return;
+      writeShift(day, { ...cur, breaks: [...(cur.breaks || []), { s: st.t, e: '', address: st.address, lat: st.lat, lng: st.lng }] }); showReport(day); toast('休憩の開始を記録しました');
+    },
+    sEdit() { editShift(day); },
+    async print() { if (needAddr(list)) { toast('住所を取得中…'); await fillAddr(list); } printReport(day, list); },
   });
+}
+// 記載事項をまとめて直す（押し忘れたときや、あとから書き足すとき）
+function editShift(day) {
+  const sh = JSON.parse(JSON.stringify(readShift(day))), m = cfg.report; sh.breaks ||= [];
+  const point = (k, name) => `<h3>${name}</h3><label>日時</label><input type="datetime-local" id="e_${k}_t" value="${toLocal(sh[k]?.t)}"><label>地点</label><input type="text" id="e_${k}_a" value="${esc(sh[k]?.address || '')}"><label>走行距離計（km）</label><input type="number" inputmode="decimal" id="e_${k}_o" value="${sh[k]?.odo ?? ''}">`;
+  const draw = () => {
+    dialog(`<h2>記載事項を編集</h2><p style="font-size:13px;color:#666">${L.dayLabel(day)} の業務記録</p>
+      <label>運転者の氏名</label><input type="text" id="e_dr" value="${esc(m.driver)}"><label>車両の登録番号（ナンバー）</label><input type="text" id="e_car" value="${esc(m.car)}" placeholder="例：なにわ 500 あ 12-34"><label>事業者名</label><input type="text" id="e_co" value="${esc(m.company)}">
+      ${point('start', '業務開始')}${point('end', '業務終了')}
+      <h3>休憩・仮眠</h3>${sh.breaks.map((b, i) => `<div class="brk"><span>${mdhm(b.s)}〜${b.e ? hm(b.e) : ''}　${esc(b.address || '')}</span><button data-a="bdel" data-i="${i}">✕</button></div>`).join('') || '<p style="font-size:13px;color:#666;margin:4px 0">記録なし</p>'}
+      <label>休憩を追加：開始</label><input type="datetime-local" id="e_bs"><label>終了</label><input type="datetime-local" id="e_be"><label>地点</label><input type="text" id="e_ba"><div class="row" style="margin-top:8px"><button class="btn" data-a="badd">この休憩を追加</button></div>
+      <h3>そのほか（あった場合だけ）</h3><label>業務の交替（地点と日時）</label><input type="text" id="e_sw" value="${esc(sh.swap || '')}"><label>睡眠施設の利用（施設の名称と位置）</label><input type="text" id="e_sl" value="${esc(sh.sleep || '')}">
+      <label>事故・著しい遅延などの異常（概要と原因）</label><input type="text" id="e_in" value="${esc(sh.incident || '')}">
+      <div class="actions"><button class="txt" data-a="close">キャンセル</button><button class="btn blue" style="flex:none" data-a="ok">保存</button></div>`, {
+      bdel(b) { keep(); sh.breaks.splice(+b.dataset.i, 1); draw(); },
+      badd() { const s0 = fromLocal($('#e_bs').value), e0 = fromLocal($('#e_be').value); if (!s0 || !e0 || e0 < s0) return toast('休憩の開始と終了を入れてください', 4000); const a = $('#e_ba').value.trim(); keep(); sh.breaks.push({ s: s0, e: e0, address: a }); sh.breaks.sort((x, y) => x.s - y.s); draw(); },
+      ok() { keep(); cfg.report = { ...m }; saveCfg(); writeShift(day, sh); closeDialog(); showReport(day); toast('保存しました'); },
+    });
+  };
+  const keep = () => { // 画面を書き直す前に、入力中の値を控える
+    m.driver = $('#e_dr').value.trim(); m.car = $('#e_car').value.trim(); m.company = $('#e_co').value.trim();
+    for (const k of ['start', 'end']) { const t = fromLocal($(`#e_${k}_t`).value), a = $(`#e_${k}_a`).value.trim(), o = $(`#e_${k}_o`).value.trim(); sh[k] = t || a || o !== '' ? { ...(sh[k] || {}), t, address: a, odo: o === '' || !(+o >= 0) ? '' : +o } : undefined; }
+    sh.swap = $('#e_sw').value.trim(); sh.sleep = $('#e_sl').value.trim(); sh.incident = $('#e_in').value.trim();
+  };
+  draw();
+}
+// 印刷用の業務記録（紙に出す、または PDF として保存する）
+function printReport(day, list) {
+  const sh = readShift(day), m = cfg.report, s = L.summarize(list), od = L.odoDist(sh), row = (a, b) => `<tr><th>${a}</th><td>${b}</td></tr>`;
+  const pt = e => e?.t ? `${mdhm(e.t)}　${esc(e.address || '')}${e.odo !== '' && e.odo != null ? `　走行距離計 ${odoText(e.odo)}` : ''}` : '';
+  $('#print').innerHTML = `<h1>業務記録（乗務日報）</h1><p class="pd">${L.dayLabel(day)}</p>
+    <table class="ph">${row('事業者名', esc(m.company))}${row('運転者の氏名', esc(m.driver))}${row('車両の登録番号', esc(m.car))}${row('業務開始（日時・地点）', pt(sh.start))}${row('業務終了（日時・地点）', pt(sh.end))}
+      ${row('業務に従事した距離', od != null ? odoText(od) : '')}${row('主な経過地点', '下の「旅客が乗車した区間」のとおり')}${row('休憩・仮眠（日時・地点）', (sh.breaks || []).map(b => `${mdhm(b.s)}〜${b.e ? hm(b.e) : ''}　${esc(b.address || '')}`).join('<br>') || 'なし')}
+      ${row('業務の交替（地点・日時）', esc(sh.swap || 'なし'))}${row('睡眠施設の利用', esc(sh.sleep || 'なし'))}${row('事故・著しい遅延などの異常（概要と原因）', esc(sh.incident || 'なし'))}</table>
+    <h2>旅客が乗車した区間</h2>
+    <table class="pr"><thead><tr><th>回</th><th>乗車</th><th>降車</th><th>乗車地</th><th>降車地</th><th>実車km</th><th>運賃</th><th>迎車</th><th>合計</th><th>区分</th><th>決済</th></tr></thead>
+      <tbody>${list.map((t, i) => { const f = L.fareParts(t); return `<tr><td>${i + 1}</td><td>${hm(t.start.t)}</td><td>${hm(t.end.t)}</td><td>${esc(t.start.address)}</td><td>${esc(t.end.address)}</td><td>${((t.meterDist ?? t.dist ?? 0) / 1000).toFixed(1)}</td><td>${f.meter.toLocaleString()}</td><td>${f.pickup ? f.pickup.toLocaleString() : ''}</td><td>${f.total.toLocaleString()}</td><td>${L.CATEGORY[L.rideCategory(t)].label}</td><td>${esc(t.payMethod || '')}</td></tr>`; }).join('')}</tbody>
+      <tfoot><tr><td colspan="5">合計　${s.count} 回</td><td>${(s.dist / 1000).toFixed(1)}</td><td></td><td></td><td>${s.sales.toLocaleString()}</td><td colspan="2"></td></tr></tfoot></table>
+    <p class="pn">この記録は 1 年間保存してください（旅客自動車運送事業運輸規則 第25条）。金額と区間はアプリの記録によるもので、金額を修正した乗車は修正後の金額です。</p>`;
+  window.print();
 }
 let anaOverlays = [];
 const ana = { range: 'today', from: null, to: null, dow: '', band: '', routes: true, heat: false };
@@ -857,6 +964,7 @@ function showSettings() {
     ${PRO ? `<p style="font-size:13px;color:#666">「IC の位置を調整する」をオンにすると、高速 IC のラベルをドラッグして正しい位置に直せます。</p>
     <label>営業日の区切り（この時刻より前の乗車は、前日の営業日報に入れる）</label><select id="sDay">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(h => `<option value="${h}" ${h === cfg.dayStart ? 'selected' : ''}>${h}時</option>`).join('')}</select>` : ''}
     ${fareSettingsHtml()}
+    ${PRO ? `<label>手取りの見込み（営業日報に目安を出す）</label><div id="sPayBox"><label style="font-weight:400">歩合率（%）</label><input type="number" inputmode="decimal" id="sRate" value="${esc(cfg.pay.rate)}" placeholder="例：60"><label style="font-weight:400">アプリ配車の手数料（%）</label><input type="number" inputmode="decimal" id="sFee" value="${esc(cfg.pay.appFee)}" placeholder="0"></div><label class="chk"><input type="checkbox" id="sTax" ${cfg.pay.taxEx !== false ? 'checked' : ''}> 売上から消費税（10%）を除いて計算する</label>` : ''}
     <label>版の切り替え（課金の仕組みができるまでの仮の機能）</label>
     <div class="tags"><button data-a="ed" data-v="free" class="${PRO ? '' : 'on'}">無料版</button><button data-a="ed" data-v="pro" class="${PRO ? 'on' : ''}">有料版</button></div>
     <div class="actions">${MAPS_KEY ? '' : '<button class="txt" data-a="key">API キーを変更</button>'}<button class="txt" data-a="close">閉じる</button></div>`, {
@@ -866,6 +974,7 @@ function showSettings() {
   });
   if ($('#sDay')) $('#sDay').onchange = e => { cfg.dayStart = +e.target.value; saveCfg(); };
   bindFareSettings();
+  if ($('#sRate')) { $('#sRate').onchange = e => { cfg.pay.rate = e.target.value.trim(); saveCfg(); }; $('#sFee').onchange = e => { cfg.pay.appFee = e.target.value.trim(); saveCfg(); }; $('#sTax').onchange = e => { cfg.pay.taxEx = e.target.checked; saveCfg(); }; }
 }
 function showMenu() {
   const item = (a, ic, t, sub = '') => `<button data-a="${a}"><span>${ic}</span><span>${t}${sub ? `<small>${sub}</small>` : ''}</span></button>`;
@@ -906,6 +1015,7 @@ function initUi() {
   map.addListener('dragstart', () => { follow = false; setFollowUi(); if (nav) nav.follow = false; $('#results').hidden = true; });
   map.addListener('zoom_changed', updateScale); map.addListener('idle', updateScale);
   map.addListener('center_changed', () => { $('#crossMenu').hidden = true; updateCross(); });
+  $('#fFix').onclick = fixActiveFare;
   $('#cross').onclick = () => { $('#crossMenu').hidden = !$('#crossMenu').hidden; $('#crossDist').style.visibility = $('#crossMenu').hidden ? '' : 'hidden'; };
   $('#crossMenu').onclick = e => { const a = e.target.closest('[data-c]')?.dataset.c; if (a) crossAction(a); };
   map.addListener('click', e => { if (nav) return; const p = ll(e.latLng); if (pickResolve) { const r = pickResolve; pickResolve = null; return r(p); } $('#results').hidden = true; setPin(p); });
