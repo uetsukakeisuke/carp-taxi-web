@@ -182,3 +182,33 @@ console.log('logic: fare preset tests passed');
   assert.equal(c[r0 + 3], '2,2026-12-21,10:00,10:30,難波,天王寺,5.00,2600,400,3000,アプリ,アプリ決済'); assert.equal(c[r0 + 4], '合計,,,,,,9.00,,,4900,2回,');
 }
 console.log('logic: report / take-home tests passed');
+// ---- ナビの案内表示：名前の取り出し、高速の案内、曲がり角の概略図 ----
+const near = (v, want, tol) => assert.ok(Math.abs(v - want) <= tol, `${v} は ${want} ± ${tol} のはず`);
+{
+  const n = t => { const r = L.stepName(t); return [r.name, r.kind]; };
+  assert.deepEqual(n('南平台（交差点）を右折して 国道246号 に入る'), ['南平台', 'cross']);
+  assert.deepEqual(n('福島西通 交差点 を左折する'), ['福島西通', 'cross']);
+  assert.deepEqual(n('右側の出口 横浜港北 JCT を使って 第三京浜道路 に入る'), ['横浜港北JCT', 'jct']);
+  assert.deepEqual(n('都筑ＩＣ 出口を 国道466号 方面に向かって進む'), ['都筑IC', 'ic']);
+  assert.deepEqual(n('福島出入口 から 阪神高速11号池田線 に入る'), ['福島出入口', 'ic']);
+  assert.deepEqual(n('東京料金所 を通過する'), ['東京料金所', 'toll']);
+  assert.deepEqual(n('右折して なにわ筋 に入る'), ['なにわ筋', 'road']);
+  assert.deepEqual(n('斜め左方向に曲がり 新宿 方面に進む'), ['新宿', 'road']);
+  assert.deepEqual(n('直進する'), ['', '']); assert.deepEqual(n(''), ['', '']);
+  assert.equal(L.isHighwayStep({ text: '羽沢 IC を出る' }), true); assert.equal(L.isHighwayStep({ text: '左折して 阪神高速3号神戸線 に入る' }), true); assert.equal(L.isHighwayStep({ text: '右折して なにわ筋 に入る' }), false); assert.equal(L.isHighwayStep(null), false);
+  const steps = [{ text: '出発', end: 500 }, { text: '左折して 国道1号 に入る', end: 2000 }, { text: '都筑 IC から 第三京浜道路 に入る', end: 6400, man: 'RAMP_LEFT' }, { text: '横浜港北 JCT を 横浜新道 方面へ', end: 10400, man: 'FORK_LEFT' },
+    { text: '横浜港北 JCT を右へ', end: 10500 }, { text: '羽沢 IC 出口を出る', end: 14400, man: 'RAMP_LEFT' }, { text: '右折して 環状2号 に入る', end: 15000 }, { text: '保土ヶ谷 IC', end: 99000 }];
+  assert.deepEqual(L.highwayAhead(steps, 0, 800).map(x => [x.name, Math.round(x.dist)]), [['都筑IC', 1200], ['横浜港北JCT', 5600], ['羽沢IC', 9700]]);   // 同じ名前が続いても 1 回だけ
+  assert.deepEqual(L.highwayAhead(steps, 3, 7000).map(x => x.name), ['横浜港北JCT', '羽沢IC', '保土ヶ谷IC']); assert.deepEqual(L.highwayAhead(steps, 3, 7000, 3, 5000).map(x => x.name), ['横浜港北JCT', '羽沢IC']); assert.deepEqual(L.highwayAhead(steps, 6, 14500).map(x => [x.name, x.dist]), [['保土ヶ谷IC', 500]]); assert.deepEqual(L.highwayAhead(steps, 7, 20000), []);
+  // 北へ 200m 進んで東（右）へ曲がる経路
+  const o = { lat: 34.7, lng: 135.5 }, north = { lat: o.lat + 200 / 110540, lng: o.lng }, east = { lat: north.lat, lng: o.lng + 200 / (Math.cos(34.7 * Math.PI / 180) * 111320) };
+  const path = [o, north, east], cum = L.cumulative(path);
+  near(L.haversine(L.pointAt(path, cum, 100), { lat: o.lat + 100 / 110540, lng: o.lng }), 0, 1.5); near(L.haversine(L.pointAt(path, cum, 9999), east), 0, 0.01); near(L.haversine(L.pointAt(path, cum, -5), o), 0, 0.01);
+  const sk = L.turnSketch(path, cum, cum[1]); assert.equal(sk.length, 3);
+  near(sk[0][0], 110, 0.5); near(sk[0][1], 78 + 90 * 0.62, 1);       // 手前は真下から
+  near(sk[1][0], 110, 0.5); near(sk[1][1], 78, 0.5);                 // 曲がる地点が図の中心
+  near(sk[2][0], 110 + 70 * 0.62, 1); near(sk[2][1], 78, 1);         // 右へ抜ける
+  const left = L.turnSketch([o, north, { lat: north.lat, lng: 2 * o.lng - east.lng }], L.cumulative([o, north, { lat: north.lat, lng: 2 * o.lng - east.lng }]), cum[1]); assert.ok(left[2][0] < 110 - 40);   // 左折は左へ
+  const south = [north, o, { lat: o.lat, lng: east.lng }], sk2 = L.turnSketch(south, L.cumulative(south), 200); near(sk2[0][1], 78 + 56, 1.5); assert.ok(sk2[2][0] < 110 - 40);   // 南向きに走って東へ曲がるのは左折
+}
+console.log('logic: nav guide tests passed');

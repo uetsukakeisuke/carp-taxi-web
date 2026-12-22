@@ -106,6 +106,46 @@ export function nearestOnPath(path, cum, p, from = 0, window = 400) {
   return best;
 }
 export function normManeuver(m) { return String(m || '').toUpperCase().replace(/-/g, '_'); }
+// ---- ナビの案内表示 ----
+// 案内文から、交差点・IC・JCT などの名前を取り出す。取れないときは、入る道路の名前。
+const NAME = '([^\\s　、。「」（）()]+?)';
+export function stepName(text = '') {
+  const t = String(text).replace(/[\s　]+/g, ' ');
+  let m;
+  if ((m = t.match(new RegExp(NAME + ' ?[（(]交差点[）)]'))) || (m = t.match(new RegExp(NAME + ' ?交差点')))) return { name: m[1], kind: 'cross' };
+  if ((m = t.match(new RegExp(NAME + ' ?(?:ＪＣＴ|JCT|ジャンクション)', 'i')))) return { name: m[1] + 'JCT', kind: 'jct' };
+  if ((m = t.match(new RegExp(NAME + ' ?(?:ＩＣ|IC|インターチェンジ)', 'i')))) return { name: m[1] + 'IC', kind: 'ic' };
+  if ((m = t.match(new RegExp(NAME + ' ?(出入口|ランプ|料金所)')))) return { name: m[1] + m[2], kind: m[2] === '料金所' ? 'toll' : 'ic' };
+  if ((m = t.match(new RegExp(NAME + ' ?(?:ＰＡ|PA|ＳＡ|SA)(?![A-Za-z])')))) return { name: m[0].replace(' ', ''), kind: 'rest' };
+  if ((m = t.match(new RegExp(NAME + ' ?(?:に入る|方面)')))) return { name: m[1], kind: 'road' };
+  return { name: '', kind: '' };
+}
+export const isHighwayStep = s => !!s && (/^(jct|ic|toll|rest)$/.test(stepName(s.text).kind) || /高速|自動車道|有料道路/.test(s.text || ''));
+// 経路の先にある IC・JCT・料金所（経路が出入りや分岐をする地点）を、近い順に挙げる。通過するだけの IC は案内文に出ないので含まれない。
+export function highwayAhead(steps, i, along, max = 3, within = 60000) {
+  const out = [];
+  for (let k = i + 1; k < steps.length && out.length < max; k++) {
+    const n = stepName(steps[k].text), d = steps[k - 1].end - along;
+    if (d > within) break;
+    if (d >= 0 && /^(jct|ic|toll|rest)$/.test(n.kind) && out[out.length - 1]?.name !== n.name) out.push({ name: n.name, kind: n.kind, dist: d, man: steps[k].man });
+  }
+  return out;
+}
+// 経路の上で、始点から d メートル進んだ地点
+export function pointAt(path, cum, d) {
+  if (d <= 0) return path[0]; const last = cum.length - 1; if (d >= cum[last]) return path[last];
+  let lo = 0, hi = last; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= d) lo = mid; else hi = mid; }
+  const f = (d - cum[lo]) / ((cum[hi] - cum[lo]) || 1);
+  return { lat: path[lo].lat + (path[hi].lat - path[lo].lat) * f, lng: path[lo].lng + (path[hi].lng - path[lo].lng) * f };
+}
+// 曲がり角の概略図：曲がる地点（at メートル地点）を中心に、手前 back m から先 fwd m までの経路の形を、進む向きを上にした図の座標で返す。
+// 車線や交差する道の情報は無いので、経路の形だけを描く。
+export function turnSketch(path, cum, at, { back = 90, fwd = 70, cx = 110, cy = 78, scale = 0.62 } = {}) {
+  const a = Math.max(0, at - back), b = Math.min(cum[cum.length - 1], at + fwd), o = pointAt(path, cum, at);
+  const raw = [pointAt(path, cum, a)]; for (let i = 0; i < path.length; i++) if (cum[i] > a && cum[i] < b) raw.push(path[i]); raw.push(pointAt(path, cum, b));
+  const h = rad(bearing(pointAt(path, cum, Math.max(0, at - 35)), pointAt(path, cum, Math.max(0.1, at - 3)))), kx = Math.cos(rad(o.lat)) * 111320, ky = 110540;
+  return raw.map(p => { const dx = (p.lng - o.lng) * kx, dy = (p.lat - o.lat) * ky; return [cx + (dx * Math.cos(h) - dy * Math.sin(h)) * scale, cy - (dx * Math.sin(h) + dy * Math.cos(h)) * scale]; });
+}
 export function maneuverArrow(m) {
   m = normManeuver(m);
   if (m.includes('UTURN')) return '↶';

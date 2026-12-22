@@ -67,8 +67,13 @@
 
 <!-- ナビ中の表示 -->
 <div id="nav" hidden>
-  <div class="navtop"><div id="navArrow" class="arrow">↑</div><div><div id="navDist" class="ndist"></div><div id="navText" class="ntext"></div></div></div>
-  <div id="navNext" class="navnext" hidden></div>
+  <!-- 左上の案内：次の曲がり角、曲がり角の概略図、高速の IC・JCT、その先 -->
+  <div class="navcol">
+    <div class="navtop"><div id="navArrow" class="arrow">↑</div><div class="nmain"><div id="navDist" class="ndist"></div><div id="navText" class="ntext"></div><div id="navSub" class="nsub"></div></div></div>
+    <div id="navSketch" class="navsketch" hidden></div>
+    <div id="navHw" class="navhw" hidden></div>
+    <div id="navNext" class="navnext" hidden></div>
+  </div>
   <div class="navside">
     <button id="navMute" class="round">🔊</button>
     <button id="navOver" class="round">🗺</button>
@@ -76,8 +81,8 @@
   </div>
   <div id="navSpeed" class="speed"><b>0</b><small>km/h</small></div>
   <div class="navbottom">
-    <div><b id="navEta">--:--</b><small>到着予定</small></div>
-    <div><b id="navRemT"></b><small id="navRemD"></small></div>
+    <div class="neta"><b id="navEta">--:--</b><small>到着予定</small></div>
+    <div class="nrem"><b id="navRemT"></b><small id="navRemD"></small></div>
     <button id="navEnd" class="btn red">終了</button>
   </div>
 </div>

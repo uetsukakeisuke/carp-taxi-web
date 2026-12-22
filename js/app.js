@@ -550,7 +550,7 @@ function startNav(route, dest, via = []) {
   if (me) navUpdate(me);
 }
 function endNav(msg) {
-  nav = null; document.body.classList.remove('navi'); $('#nav').hidden = true; clearRoute();
+  nav = null; document.body.classList.remove('navi'); $('#nav').hidden = true; clearRoute(); destLine();
   map.moveCamera?.({ tilt: 0, heading: 0, zoom: 16 }); follow = true; setFollowUi(); if (msg) { toast(msg); speak(msg); }
 }
 async function reroute() {
@@ -558,6 +558,15 @@ async function reroute() {
   try { const [r] = await computeRoutes(me, nav.dest, nav.via, false); if (nav) { nav.route = r; nav.idx = 0; nav.off = 0; nav.spoken.clear(); drawRoutes([r], 0); } }
   catch (e) { console.warn(e); } finally { if (nav) nav.busy = false; }
 }
+function drawSketch(rt, at) {
+  const pts = L.turnSketch(rt.path, rt.cum, at), d = pts.map((q, k) => `${k ? 'L' : 'M'}${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join(''), [a, b] = pts.slice(-2), ang = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+  $('#navSketch').innerHTML = `<svg viewBox="0 0 220 130" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path d="M110 78V-30" stroke="#55626d" stroke-width="20" stroke-linecap="round"/>
+    <path d="${d}" fill="none" stroke="#6f7d88" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/><path d="${d}" fill="none" stroke="#ff9800" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    <polygon points="-2,-10 17,0 -2,10" fill="#ff9800" transform="translate(${b[0].toFixed(1)} ${b[1].toFixed(1)}) rotate(${ang.toFixed(1)})"/><text x="6" y="124" font-size="9" fill="#9fb0bd">概略図</text></svg>`;
+}
+// 目的地の方向が分かるように、現在地から目的地へ細い直線を引く
+let destLineOv = null;
+function destLine(p) { if (!nav) { destLineOv?.setMap(null); return; } destLineOv ||= new G.Polyline({ strokeColor: '#1a3fd0', strokeWeight: 2, strokeOpacity: .85, clickable: false, zIndex: 2 }); destLineOv.setPath([{ lat: p.lat, lng: p.lng }, { lat: nav.dest.lat, lng: nav.dest.lng }]); destLineOv.setMap(map); }
 function navUpdate(p) {
   const rt = nav.route, n = L.nearestOnPath(rt.path, rt.cum, p, nav.idx);
   if (n.dist > 60 && (p.acc ?? 0) < 40) { if (++nav.off >= 4) reroute(); } else { nav.off = 0; nav.idx = n.index; }
@@ -566,11 +575,24 @@ function navUpdate(p) {
   if (remain < 30 && n.dist < 60) return endNav('目的地に到着しました');
   let i = rt.steps.findIndex(s => s.end > along); if (i < 0) i = rt.steps.length - 1;
   const next = rt.steps[i + 1], after = rt.steps[i + 2], dTo = Math.max(0, (rt.steps[i]?.end ?? rt.total) - along);
+  const nm = next ? L.stepName(next.text) : { name: '' }, hw = L.isHighwayStep(next) || L.isHighwayStep(rt.steps[i]);
   $('#navArrow').textContent = next ? L.maneuverArrow(next.man) : '🏁';
   $('#navDist').textContent = L.fmtDist(next ? dTo : remain);
-  $('#navText').textContent = next ? (next.text || '道なりです') : '目的地';
-  $('#navNext').hidden = !after; if (after) $('#navNext').textContent = `その先 ${L.maneuverArrow(after.man)} ${L.fmtDist(next.end - rt.steps[i].end)}`;
+  $('#navText').textContent = next ? (nm.name || next.text || '道なりです') : '目的地';   // 交差点・IC・道路の名前を大きく出し、案内文は小さく添える
+  $('#navSub').textContent = next && nm.name ? next.text : '';
+  $('#nav').classList.toggle('hw', hw);                                                    // 高速に関わる案内は緑
+  $('#navNext').hidden = !after; if (after) $('#navNext').textContent = `その先 ${L.maneuverArrow(after.man)} ${L.fmtDist(next.end - rt.steps[i].end)}${L.stepName(after.text).name ? '　' + L.stepName(after.text).name : ''}`;
   const remSec = rt.duration * (rt.total ? remain / rt.total : 0);
+  // 曲がり角の概略図：300m 手前から、経路の形を進む向きを上にして出す
+  const sk = !!next && dTo <= 300 && L.maneuverArrow(next.man) !== '↑';
+  if (sk && nav.sketch !== i) { nav.sketch = i; drawSketch(rt, rt.steps[i].end); }
+  if (!sk) nav.sketch = -1;
+  $('#navSketch').hidden = !sk;
+  // 高速の案内：この先の IC・JCT・料金所を、近いものを下にして 3 つまで
+  const pts = hw ? L.highwayAhead(rt.steps, i, along) : [];
+  $('#navHw').hidden = !pts.length;
+  if (pts.length) $('#navHw').innerHTML = [...pts].reverse().map(x => `<div><i class="${x.kind === 'jct' ? 'jct' : ''}">${x.kind === 'jct' ? L.maneuverArrow(x.man) : x.kind === 'toll' ? '料金' : x.kind === 'rest' ? 'PA' : 'IC'}</i><b>${esc(x.name)}</b><span>${L.fmtDur(remSec * (remain ? x.dist / remain : 0))}<small>${L.fmtDist(x.dist)}</small></span></div>`).join('');
+  destLine(p);
   $('#navEta').textContent = hm(Date.now() + remSec * 1000); $('#navRemT').textContent = L.fmtDur(remSec); $('#navRemD').textContent = L.fmtDist(remain);
   $('#navSpeed b').textContent = Math.round(Math.max(0, p.spd || 0) * 3.6);
   if (next && next.text) for (const th of [60, 200, 500]) { // 500m・200m・直前の 3 回案内する
@@ -1043,5 +1065,5 @@ function initUi() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') meterTick(); else saveActive(); });
   setFollowUi(); updateScale();
 }
-window.__app = { edition: PRO ? 'pro' : 'free', sync: () => syncTrips(), trips: () => db.all('trips'), get state() { return { account, share, syncErr, trip, nav, records, me, meter, fare, total: L.fareTotal(fare, FC), fc: FC }; }, onPos: p => onPos(p), cfg };
+window.__app = { edition: PRO ? 'pro' : 'free', previewRoute, sync: () => syncTrips(), trips: () => db.all('trips'), get state() { return { account, share, syncErr, trip, nav, records, me, meter, fare, total: L.fareTotal(fare, FC), fc: FC }; }, onPos: p => onPos(p), cfg };
 boot();
