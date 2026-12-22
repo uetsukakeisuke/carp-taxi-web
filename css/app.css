@@ -251,3 +251,5 @@ body.sharing #btnMenu::after{content:'';position:absolute;top:4px;right:4px;widt
 .box label.chk{display:flex;align-items:center;gap:8px;font-weight:400;font-size:14px;margin-top:10px}.box label.chk input{width:20px!important;height:20px;flex:none}
 .box input{box-sizing:border-box}
 #sFareBox input,#sPayBox input{font-size:16px;padding:8px;border:1px solid #bbb}
+/* 現在地と十字を結ぶ線（画面に直接描く） */
+.crossline{left:0;top:0;width:100vw;height:100vh;height:100dvh;pointer-events:none;z-index:4!important;overflow:hidden}

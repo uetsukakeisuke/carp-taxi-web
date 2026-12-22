@@ -123,7 +123,10 @@ with sync_playwright() as p:
     pg.evaluate('p=>{__map.h.dragstart();__map.setCenter(p)}', {'lat': m0['lat'] + 0.01, 'lng': m0['lng']})
     assert pg.locator('#cross').is_visible() and pg.inner_text('#crossDist') == '1.1km', pg.inner_text('#crossDist')
     pg.evaluate('p=>__map.setCenter(p)', {'lat': m0['lat'] + 0.0002, 'lng': m0['lng']}); assert pg.inner_text('#crossDist') == '22m', pg.inner_text('#crossDist')
-    line = pg.evaluate("__ov.filter(o=>o.o.strokeColor==='#e53935'&&o.map).length"); assert line == 1, line   # 現在地と十字を結ぶ線
+    ln = pg.evaluate("(()=>{const l=document.querySelector('#crossLine line'),g=k=>+l.getAttribute(k);return {show:getComputedStyle(document.querySelector('#crossLine')).display!=='none',x1:g('x1'),y1:g('y1'),x2:g('x2'),y2:g('y2'),w:innerWidth,h:innerHeight,z:__map.getZoom()}})()")
+    px = 0.0002 * 111320 / (156543.03392 * __import__('math').cos(m0['lat'] * 3.14159265 / 180) / 2 ** ln['z'])   # 22m が画面上で何ピクセルか
+    assert ln['show'] and abs(ln['x1'] - ln['w'] / 2) < 1 and abs(ln['y1'] - ln['h'] / 2) < 1 and abs(ln['x2'] - ln['x1']) < 1 and abs((ln['y2'] - ln['y1']) - px) < max(2, px * .02), (ln, px)   # 画面中央から、真南にある現在地の位置まで
+    assert pg.evaluate("__ov.filter(o=>o.o.strokeColor==='#e53935'&&o.o.zIndex===3&&o.map).length") == 0   # 現在地と十字を結ぶ線
     assert no_overlap(['#cross', '#dock', '.search', '#btnMenu', '#btnFollow', '.zoom']) == 6
     pg.click('#cross'); assert pg.locator('#crossMenu [data-c=route]').is_visible(); pg.screenshot(path='/tmp/sim_cross.png')
     pg.click('#crossMenu [data-c=info]'); pg.wait_for_selector('#pinBar:not([hidden])'); assert not pg.locator('#cross').is_visible(); pg.click('#pinBar [data-a=x]')
@@ -131,7 +134,7 @@ with sync_playwright() as p:
     pg.wait_for_selector('#sheet [data-a=go]'); assert not pg.locator('#cross').is_visible() and pg.locator('#sheet .alts .alt').count() >= 1; pg.screenshot(path='/tmp/sim_route.png')
     pg.click('#sheet [data-a=x]'); assert pg.locator('#cross').is_visible()
     pg.click('#cross'); pg.click('#crossMenu [data-c=back]'); assert not pg.locator('#cross').is_visible()
-    assert pg.evaluate("__ov.filter(o=>o.o.strokeColor==='#e53935'&&o.map).length") == 0
+    assert pg.evaluate("getComputedStyle(document.querySelector('#crossLine')).display") == 'none'
     # 7.6) 検索欄を空でタップすると、周辺検索とお気に入りが出る
     pg.once('dialog', lambda d: d.accept('いつもの駐車場'))
     pg.focus('#q'); pg.wait_for_selector('#results .near'); assert pg.locator('#results .near [data-n]').count() == 6 and 'お気に入りはまだありません' in pg.inner_text('#results'); pg.screenshot(path='/tmp/sim_quick.png')

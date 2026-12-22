@@ -356,19 +356,31 @@ function showRecord(r) {
 }
 
 // ============ 地図中央の十字：現在地からの距離と、その地点へのルート検索 ============
-let crossLine = null;
 const crossDist = m => m < 1000 ? `${Math.round(m)}m` : `${(m / 1000).toFixed(m < 100000 ? 1 : 0)}km`;
+// 現在地と十字を結ぶ線は、地図の部品ではなく画面に直接描く。地図の線は描き直しが遅れて、指の動きについてこないため。
+const merc = p => { const s = Math.sin(p.lat * Math.PI / 180); return { x: (p.lng + 180) / 360 * 256, y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 }; };
+let crossRaf = 0;
+function drawCrossLine() { // 画面の中央（十字）から、現在地が画面上に見えている位置まで
+  const svg = $('#crossLine'), ln = svg.firstElementChild;
+  if (!me || $('#cross').hidden) { svg.style.display = 'none'; return false; }
+  const c = ll(map.getCenter()), a = merc(c), b = merc(me), k = 2 ** (map.getZoom() || 0), h = (map.getHeading?.() || 0) * Math.PI / 180;
+  let dx = b.x - a.x; if (dx > 128) dx -= 256; if (dx < -128) dx += 256; dx *= k; const dy = (b.y - a.y) * k;
+  let x = dx * Math.cos(h) + dy * Math.sin(h), y = -dx * Math.sin(h) + dy * Math.cos(h); // 地図を回しているときは、その分だけ回す
+  const len = Math.hypot(x, y), max = 4000; if (len > max) { x *= max / len; y *= max / len; } // 現在地がずっと遠いときは、方向だけ合わせて画面の外まで引く
+  const cx = innerWidth / 2, cy = innerHeight / 2;
+  ln.setAttribute('x1', cx); ln.setAttribute('y1', cy); ln.setAttribute('x2', cx + x); ln.setAttribute('y2', cy + y);
+  svg.style.display = '';
+  $('#crossDist').textContent = crossDist(L.haversine(me, c));
+  return true;
+}
+function crossLoop() { crossRaf = drawCrossLine() ? requestAnimationFrame(crossLoop) : 0; } // 十字が出ている間は、画面の書き換えのたびに引き直す
 function updateCross() {
   if (!map) return;
   const on = !follow && !nav && !pin && $('#sheet').hidden; // 地図を自分で動かしているときだけ出す
   $('#cross').hidden = !on; if (!on) $('#crossMenu').hidden = true;
   if ($('#crossMenu').hidden) $('#crossDist').style.visibility = '';
-  const c = on && me ? ll(map.getCenter()) : null;
-  $('#crossDist').hidden = !c;
-  if (!c) return crossLine?.setMap(null);
-  $('#crossDist').textContent = crossDist(L.haversine(me, c));
-  crossLine ||= new G.Polyline({ strokeColor: '#e53935', strokeWeight: 2, strokeOpacity: .9, clickable: false, zIndex: 3 });
-  crossLine.setPath([{ lat: me.lat, lng: me.lng }, c]); crossLine.setMap(map);
+  $('#crossDist').hidden = !(on && me);
+  if (drawCrossLine() && !crossRaf) crossRaf = requestAnimationFrame(crossLoop);
 }
 function crossAction(a) {
   const c = ll(map.getCenter()); $('#crossMenu').hidden = true;
