@@ -3,6 +3,7 @@
 //   STRIPE_SECRET_KEY      Stripe のシークレットキー（テスト用は sk_test_…）
 //   STRIPE_PRICE_ID        月額プランの価格 ID（price_…）
 //   STRIPE_WEBHOOK_SECRET  Webhook の署名シークレット（whsec_…）
+//   STRIPE_PORTAL_CONFIG   解約・カード変更の画面の設定 ID（bpc_…）。同じ Stripe アカウントでほかの商品も売っているときに指定する
 //   SUPABASE_SERVICE_KEY   Supabase の secret / service_role キー（契約状態の書き込みに使う。絶対に公開しない）
 const crypto = require('crypto');
 

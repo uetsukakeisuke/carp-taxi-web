@@ -57,7 +57,9 @@ const B = require('../netlify/lib/billing');
   assert.deepEqual(await call('stripe-webhook', hook({ type: 'checkout.session.completed', data: { object: { mode: 'subscription', client_reference_id: 'u1', subscription: 'sub_9', customer: 'cus_9' } } })), [200, { received: true }]);
   assert.deepEqual(subs.u1, { user_id: 'u1', stripe_customer_id: 'cus_9', stripe_subscription_id: 'sub_9', status: 'active', current_period_end: '2027-01-15T08:00:00.000Z', cancel_at_period_end: false });
   assert.deepEqual(await call('checkout', { headers: { authorization: 'Bearer good' } }), [200, { already: true }]);                    // 契約中は二重に申し込めない
+  process.env.STRIPE_PORTAL_CONFIG = 'bpc_taxi';
   assert.deepEqual(await call('portal', { headers: { authorization: 'Bearer good' } }), [200, { url: 'https://billing.stripe.example/p1' }]);
+  assert.ok(decodeURIComponent(calls.filter(c => c[1].endsWith('/billing_portal/sessions')).pop()[2]).includes('configuration=bpc_taxi'));                 // このアプリ用の解約画面を指定する
   await call('stripe-webhook', hook({ type: 'customer.subscription.updated', data: { object: { id: 'sub_9', customer: 'cus_9', status: 'active', cancel_at_period_end: true, items: { data: [{ current_period_end: 1800000000, price: { id: 'price_700' } }] }, metadata: { user_id: 'u1' } } } }));
   assert.equal(subs.u1.cancel_at_period_end, true); assert.equal(subs.u1.status, 'active');                                             // 解約の予約：期間の終わりまでは有効
   await call('stripe-webhook', hook({ type: 'customer.subscription.deleted', data: { object: { id: 'sub_9', customer: 'cus_9', status: 'canceled', cancel_at_period_end: false, items: { data: [{ price: 'price_700' }] }, metadata: {} } } }));
