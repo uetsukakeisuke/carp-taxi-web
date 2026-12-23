@@ -189,7 +189,7 @@ with sync_playwright() as p:
 
     # 11) 有料版の設定に差し替えると、配車記録・探索ナビ・統計オーバーレイ・高速 IC が使える。運営側のキーがあれば入力画面は出ない
     c2 = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
-    c2.route('**/js/config.js', lambda r: r.fulfill(status=200, content_type='text/javascript', body="export const EDITION = 'pro'; export const MAPS_KEY = 'OPERATOR_KEY'; export const SUPABASE_URL = ''; export const SUPABASE_KEY = '';"))
+    c2.route('**/js/config.js', lambda r: r.fulfill(status=200, content_type='text/javascript', body="export const EDITION = 'pro'; export const MAPS_KEY = 'OPERATOR_KEY'; export const SUPABASE_URL = ''; export const SUPABASE_KEY = ''; export const BILLING = false; export const PRICE_LABEL = '';"))
     c2.route('https://routes.googleapis.com/**', lambda r: (keys.append(r.request.headers.get('x-goog-api-key')), r.fulfill(status=200, content_type='application/json', body=json.dumps(routes))))
     keys = []; q = c2.new_page(); q.on('pageerror', lambda e: errors.append('pro pageerror: ' + str(e))); q.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
     q.goto(URL); q.wait_for_function('window.__map && window.__app.state.me'); assert q.evaluate('__app.edition') == 'pro' and q.locator('#legend').is_visible() and q.locator('#sKey').count() == 0

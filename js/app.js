@@ -1,6 +1,6 @@
 import * as L from './logic.js';
 import { IC_SECTIONS } from './ic.js';
-import { EDITION, MAPS_KEY, SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { EDITION, MAPS_KEY, SUPABASE_URL, SUPABASE_KEY, BILLING, PRICE_LABEL } from './config.js';
 
 // ============ 共通 ============
 const $ = s => document.querySelector(s);
@@ -27,11 +27,13 @@ const saveCfg = () => ls.set('cfg', cfg);
 // 課金の仕組みができるまでの仮の方法として、URL に ?edition=pro を付けて開くと有料版の機能が使える（?edition=free で戻る）。
 const askedEdition = new URLSearchParams(location.search).get('edition');
 if (askedEdition === 'pro' || askedEdition === 'free') ls.set('edition', askedEdition);
-const PRO = (ls.get('edition', null) || EDITION) === 'pro';
+// 課金が有効なとき（BILLING）は、契約が有効な人だけが有料版。契約状態はログインのたびにサーバーで確かめ、端末に控えておく（電波が無くても使えるように）。
+const subActive = s => !!s && ['active', 'trialing', 'past_due'].includes(s.status) && (!s.until || Date.now() < s.until + 3 * 86400e3);
+const PRO = BILLING ? subActive(ls.get('sub', null)) : (ls.get('edition', null) || EDITION) === 'pro';
 const mapsKey = () => MAPS_KEY || cfg.key;
 // 有料版のサーバー連携（ログイン・記録のサーバー保存・位置共有）は、サーバーの設定が入っているときだけ出す
 const SB = window.__SB || { url: SUPABASE_URL, key: SUPABASE_KEY };
-const CLOUD = PRO && !!(SB.url && SB.key);
+const CLOUD = (PRO || BILLING) && !!(SB.url && SB.key); // 課金が有効なときは、申し込みのために無料版でもログインできる
 let records = ls.get('records', []);
 const saveRecords = () => ls.set('records', records);
 
@@ -864,23 +866,28 @@ async function initCloud() {
   try {
     cloud = await import('./cloud.js'); await cloud.init(SB.url, SB.key);
     setAccount(await cloud.currentUser());
+    const paid = new URLSearchParams(location.search).get('paid'); if (paid != null) history.replaceState(null, '', location.pathname); // 支払い画面から戻ってきた目印を URL から消す
+    if (paid === '1' && account) afterCheckout();
     cloud.onAuth((ev, user) => {
       if (ev === 'PASSWORD_RECOVERY') return showNewPassword();
+      if (ev === 'TOKEN_REFRESHED') refreshSub();
       if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT' || ev === 'USER_UPDATED') setAccount(user);
     });
     window.addEventListener('online', syncTrips);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) syncTrips(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncTrips(); refreshSub(); } });
   } catch (e) { console.warn('サーバー連携を開始できません', e); }
 }
 function setAccount(user) {
   const was = account?.id; account = user ? { id: user.id, email: user.email } : null;
   if (account && ls.get('owner', null) !== account.id) { ls.set('owner', account.id); ls.set('pulledAt', null); ls.set('kvPulledAt', null); } // 別のアカウントなら、サーバーの記録を最初から取り直す
-  if (account && was !== account.id) syncTrips();
+  if (account && was !== account.id) { syncTrips(); refreshSub(); }
+  if (!account && BILLING && ls.get('sub', null)) { ls.set('sub', null); if (PRO) return reloadForPlan('ログアウトしたので、無料版に戻ります'); }
   if (!account && share) { share = null; ls.set('share', null); document.body.classList.remove('sharing'); }
 }
 // 端末の記録とサーバーの記録を合わせる：未送信のものを送り、ほかの端末で増えた・消えたものを受け取る
 async function syncTrips() {
-  if (!cloud || !account) return; if (syncing) { syncAgain = true; return; }
+  if (!cloud || !account || !PRO) return; // 記録のサーバー保存は有料版の機能
+  if (syncing) { syncAgain = true; return; }
   syncing = true;
   try {
     const dirty = (await db.all('trips')).filter(t => t.start && t.end && !t.synced), tomb = ls.get('tomb', []), sent = new Map(dirty.map(t => [t.id, JSON.stringify(t)]));
@@ -923,16 +930,43 @@ async function syncKv() {
   for (const [k, j] of snap) if (JSON.stringify(kvRead(k)) === j) kvDirty.delete(k);                                // 送っている間に変わったものは、次の回でもう一度送る
   ls.set('kvDirty', [...kvDirty]);
 }
+// ---- 有料版の契約 ----
+let sub = ls.get('sub', null); // { status, until, cancel }
+function reloadForPlan(msg) { saveActive(); toast(msg, 4000); setTimeout(() => location.reload(), 1200); }
+async function refreshSub() { // 契約状態をサーバーで確かめる。有料版かどうかが変わったら、画面を開き直して切り替える
+  if (!BILLING || !cloud || !account) return sub;
+  try {
+    const r = await cloud.getSub(); sub = r ? { status: r.status, until: r.current_period_end ? new Date(r.current_period_end).getTime() : null, cancel: !!r.cancel_at_period_end } : { status: 'none', until: null, cancel: false };
+    ls.set('sub', sub);
+    if (subActive(sub) !== PRO) reloadForPlan(subActive(sub) ? '有料版が使えるようになりました' : '有料版の契約が終了しました。無料版に戻ります');
+  } catch (e) { console.warn('契約状態を確認できません', e); }
+  return sub;
+}
+async function afterCheckout() { // 支払い画面から戻ってきたところ。Stripe からの通知が届くまで数秒かかることがある
+  for (let i = 0; i < 15 && !subActive(sub); i++) { await refreshSub(); if (!subActive(sub)) await new Promise(r => setTimeout(r, 2000)); }
+  if (!subActive(sub)) dialog('<h2>お支払いの確認中です</h2><p>手続きの反映に時間がかかっています。1〜2 分後にアプリを開き直してください。それでも有料版にならない場合は、お問い合わせください。</p><div class="actions"><button class="txt" data-a="close">閉じる</button></div>');
+}
+function planHtml() {
+  if (!BILLING) return '';
+  const end = sub?.until ? `${new Date(sub.until).getFullYear()}年${md(sub.until)}` : '';
+  if (subActive(sub)) return `<div class="addr">⭐ 有料版（${PRICE_LABEL}）<br><small style="color:#555">${sub.cancel ? `解約の手続き済みです。${end} まで使えます。` : sub.status === 'past_due' ? 'お支払いを確認できていません。支払い方法を確認してください。' : `次回の更新日：${end}`}</small></div><div class="row"><button class="btn" data-a="portal">支払い方法の変更・解約</button></div>`;
+  return `<div class="addr">無料版をご利用中です</div><p style="font-size:14px;color:#555">有料版（${PRICE_LABEL}）にすると、営業日報、分析マップ、記録のサーバー保存、位置情報の共有が使えます。いつでも解約できます。</p><div class="row"><button class="btn blue" data-a="buy">有料版に申し込む</button></div>`;
+}
+const planActions = {
+  async buy(b) { busy(b, true); try { const r = await cloud.billing('checkout'); if (r.already) { await refreshSub(); return showAccount('すでに有料版をご契約中です'); } saveActive(); location.href = r.url; } catch (e) { showAccount('', e.message); } },
+  async portal(b) { busy(b, true); try { const r = await cloud.billing('portal'); saveActive(); location.href = r.url; } catch (e) { showAccount('', e.message); } },
+};
 const busy = (b, on) => { if (b) { b.disabled = on; b.style.opacity = on ? .5 : ''; } };
 function showAccount(note = '', err = '') {
   if (!cloud) return toast('サーバーに接続できません。通信の状態を確認して、開き直してください', 5000);
   const head = `<h2>アカウント</h2>${note ? `<p style="color:#1b7a3a">${esc(note)}</p>` : ''}${err ? `<p style="color:#c62828">${esc(err)}</p>` : ''}`;
   if (account) {
     const last = ls.get('lastSync', 0);
-    return dialog(`${head}<div class="addr">👤 ${esc(account.email)}</div>
-      <p style="font-size:14px;color:#555">乗車記録・業務記録・お気に入りはサーバーに保存され、同じアカウントでログインした端末で同じものを使えます。<br>${syncErr ? `<span style="color:#c62828">同期できていません：${esc(syncErr)}</span>` : last ? `最後の同期：${md(last)} ${hm(last)}` : 'まだ同期していません'}${kvErr ? `<br><span style="color:#c62828">業務記録とお気に入りは同期できていません：${esc(kvErr)}</span>` : ''}</p>
-      <div class="row"><button class="btn blue" data-a="sync">今すぐ同期</button><button class="btn" data-a="out">ログアウト</button></div>
+    return dialog(`${head}<div class="addr">👤 ${esc(account.email)}</div>${planHtml()}
+      ${PRO ? '' : '<!--'}<p style="font-size:14px;color:#555">乗車記録・業務記録・お気に入りはサーバーに保存され、同じアカウントでログインした端末で同じものを使えます。<br>${syncErr ? `<span style="color:#c62828">同期できていません：${esc(syncErr)}</span>` : last ? `最後の同期：${md(last)} ${hm(last)}` : 'まだ同期していません'}${kvErr ? `<br><span style="color:#c62828">業務記録とお気に入りは同期できていません：${esc(kvErr)}</span>` : ''}</p>
+      ${PRO ? '' : '-->'}<div class="row">${PRO ? '<button class="btn blue" data-a="sync">今すぐ同期</button>' : ''}<button class="btn" data-a="out">ログアウト</button></div>
       <div class="actions"><button class="txt" data-a="close">閉じる</button></div>`, {
+      ...planActions,
       async sync(b) { busy(b, true); await syncTrips(); showAccount(syncErr ? '' : '同期しました'); },
       async out(b) {
         if ((await db.all('trips')).some(t => t.start && t.end && !t.synced) && !confirm('まだサーバーに送れていない記録があります。ログアウトしますか？（その記録はこの端末に残ります）')) return;
@@ -944,7 +978,7 @@ function showAccount(note = '', err = '') {
       },
     });
   }
-  dialog(`${head}<p style="font-size:14px;color:#555">ログインすると、乗車記録がサーバーに保存され、機種変更をしても、複数の端末でも、同じ記録を使えます。</p>
+  dialog(`${head}<p style="font-size:14px;color:#555">${BILLING && !PRO ? `有料版（${PRICE_LABEL}）の申し込みには、アカウントの登録が必要です。登録・ログインのあとに、申し込みに進めます。` : 'ログインすると、乗車記録がサーバーに保存され、機種変更をしても、複数の端末でも、同じ記録を使えます。'}</p>
     <label>メールアドレス</label><input type="text" id="aMail" inputmode="email" autocomplete="email" autocapitalize="off">
     <label>パスワード（8 文字以上）</label><input type="password" id="aPw" autocomplete="current-password">
     <div class="row" style="margin-top:14px"><button class="btn blue" data-a="in">ログイン</button><button class="btn" data-a="up">新規登録</button></div>
@@ -1022,8 +1056,8 @@ function showSettings() {
     <label>営業日の区切り（この時刻より前の乗車は、前日の営業日報に入れる）</label><select id="sDay">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(h => `<option value="${h}" ${h === cfg.dayStart ? 'selected' : ''}>${h}時</option>`).join('')}</select>` : ''}
     ${fareSettingsHtml()}
     ${PRO ? `<label>手取りの見込み（営業日報に目安を出す）</label><div id="sPayBox"><label style="font-weight:400">歩合率（%）</label><input type="number" inputmode="decimal" id="sRate" value="${esc(cfg.pay.rate)}" placeholder="例：60"><label style="font-weight:400">アプリ配車の手数料（%）</label><input type="number" inputmode="decimal" id="sFee" value="${esc(cfg.pay.appFee)}" placeholder="0"></div><label class="chk"><input type="checkbox" id="sTax" ${cfg.pay.taxEx !== false ? 'checked' : ''}> 売上から消費税（10%）を除いて計算する</label>` : ''}
-    <label>版の切り替え（課金の仕組みができるまでの仮の機能）</label>
-    <div class="tags"><button data-a="ed" data-v="free" class="${PRO ? '' : 'on'}">無料版</button><button data-a="ed" data-v="pro" class="${PRO ? 'on' : ''}">有料版</button></div>
+    ${BILLING ? '' : `<label>版の切り替え（課金の仕組みができるまでの仮の機能）</label>
+    <div class="tags"><button data-a="ed" data-v="free" class="${PRO ? '' : 'on'}">無料版</button><button data-a="ed" data-v="pro" class="${PRO ? 'on' : ''}">有料版</button></div>`}
     <div class="actions">${MAPS_KEY ? '' : '<button class="txt" data-a="key">API キーを変更</button>'}<button class="txt" data-a="close">閉じる</button></div>`, {
     ed(b) { if ((b.dataset.v === 'pro') === PRO) return; saveActive(); ls.set('edition', b.dataset.v); location.reload(); },
     t(b) { cfg[b.dataset.k] = !cfg[b.dataset.k]; saveCfg(); if (b.dataset.k === 'icEdit') drawIc(); showSettings(); },
@@ -1037,7 +1071,7 @@ function showMenu() {
   const item = (a, ic, t, sub = '') => `<button data-a="${a}"><span>${ic}</span><span>${t}${sub ? `<small>${sub}</small>` : ''}</span></button>`;
   const go = f => () => { closeSheet(); f(); };
   sheet('メニュー', `<div class="menu">${PRO ? item('report', '📒', '営業日報', '売上と乗車件数を自動集計') + item('analysis', '🗺', '営業分析マップ', '売上の出やすい場所・曜日・時間帯') : ''}${item('trips', '🧾', '乗車記録', '走行ルートと料金')}${PRO ? item('explore', '🧭', '探索ナビ', '配車記録から巡回ルートを作成') + item('stats', '📊', '配車統計') : ''}
-    ${PRO ? item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`) + item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`) : ''}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${CLOUD ? item('share', '📡', '位置情報を共有', share ? '共有中（タップで確認・停止）' : 'お客様に現在地のリンクを送る') + item('account', '👤', 'アカウント', account ? esc(account.email) : 'ログインすると記録がサーバーに保存されます') : ''}${item('set', '🔧', '設定')}</div>`, {
+    ${PRO ? item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`) + item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`) : ''}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${CLOUD && PRO ? item('share', '📡', '位置情報を共有', share ? '共有中（タップで確認・停止）' : 'お客様に現在地のリンクを送る') : ''}${CLOUD ? item('account', PRO ? '👤' : '⭐', PRO ? 'アカウント' : '有料版・アカウント', account ? esc(account.email) : PRO ? 'ログインすると記録がサーバーに保存されます' : `営業日報や分析が使える有料版（${PRICE_LABEL}）`) : ''}${item('set', '🔧', '設定')}</div>`, {
     share: go(showShare), account: go(() => showAccount()),
     report: go(() => showReport()), analysis: go(() => showAnalysis()),
     explore: go(openExplore), trips: go(showTripList), stats: go(showStats), set: go(showSettings),
@@ -1088,5 +1122,5 @@ function initUi() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') meterTick(); else saveActive(); });
   setFollowUi(); updateScale();
 }
-window.__app = { edition: PRO ? 'pro' : 'free', previewRoute, sync: () => syncTrips(), trips: () => db.all('trips'), get state() { return { account, share, syncErr, kvErr, favs, shifts, trip, nav, records, me, meter, fare, total: L.fareTotal(fare, FC), fc: FC }; }, onPos: p => onPos(p), cfg };
+window.__app = { edition: PRO ? 'pro' : 'free', previewRoute, sync: () => syncTrips(), refreshSub: () => refreshSub(), trips: () => db.all('trips'), get state() { return { account, share, sub, pro: PRO, syncErr, kvErr, favs, shifts, trip, nav, records, me, meter, fare, total: L.fareTotal(fare, FC), fc: FC }; }, onPos: p => onPos(p), cfg };
 boot();

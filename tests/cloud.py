@@ -17,7 +17,7 @@ SB = 'https://mock.supabase.co'
 START = (34.7025, 135.4959)
 
 # ---- 模擬サーバー ----
-users, tokens, trips, shares, kv, clock = {}, {}, {}, {}, {}, [0]   # users[email]={id,pw}  tokens[access]=uid  trips[(uid,id)]=row  shares[token]=row
+users, tokens, trips, shares, kv, subs, clock = {}, {}, {}, {}, {}, {}, [0]   # users[email]={id,pw}  tokens[access]=uid  trips[(uid,id)]=row  shares[token]=row
 CORS = {'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*', 'access-control-expose-headers': '*'}
 def stamp(): clock[0] += 1; return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(1797750000 + clock[0])) + '+00:00'
 def b64(o): return base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip('=')
@@ -52,6 +52,10 @@ def handle(route):
         rows = sorted((r for (o, _), r in trips.items() if o == uid), key=lambda r: (r['updated_at'], r['id']))
         if 'updated_at' in q: rows = [r for r in rows if r['updated_at'] > q['updated_at'].replace('gt.', '')]
         off = int(q.get('offset', 0)); return out(200, [{k: r[k] for k in ('id', 'data', 'deleted', 'updated_at')} for r in rows[off:off + int(q.get('limit', 1000))]])
+    if path == '/rest/v1/subscriptions':   # 契約状態：本人は読むだけ
+        if not uid: return out(401, {'message': 'JWT required'})
+        if rq.method != 'GET': return out(403, {'message': 'new row violates row-level security policy'})
+        return out(200, [subs[uid]] if uid in subs else [])
     if path == '/rest/v1/userdata':
         if not uid: return out(401, {'message': 'JWT required'})
         if KV_MISSING[0]: return out(404, {'code': 'PGRST205', 'message': "Could not find the table 'public.userdata' in the schema cache"})
@@ -78,6 +82,16 @@ def handle(route):
     return out(404, {'message': 'not mocked: ' + rq.method + ' ' + path})
 
 KV_MISSING = [False]
+def fn(route):   # 課金のサーバー側の処理の代わり。申し込むと、すぐに契約が有効になったことにする
+    rq = route.request; uid = tokens.get((rq.headers.get('authorization') or '').replace('Bearer ', '')); name = rq.url.rsplit('/', 1)[1]
+    out = lambda status, body: route.fulfill(status=status, content_type='application/json', body=json.dumps(body))
+    if rq.method != 'POST' or not uid: return out(401, {'error': 'ログインが必要です'})
+    if name == 'checkout':
+        if subs.get(uid, {}).get('status') == 'active': return out(200, {'already': True})
+        subs[uid] = {'status': 'active', 'current_period_end': '2027-01-23T00:00:00+00:00', 'cancel_at_period_end': False}; return out(200, {'url': URL + '?paid=1'})
+    if name == 'portal': return out(200, {'url': URL + '?portal=1'}) if uid in subs else out(400, {'error': '有料版の契約が見つかりません'})
+    return out(404, {'error': 'not found'})
+CONFIG_BILLING = "export const EDITION = 'free'; export const MAPS_KEY = 'K'; export const SUPABASE_URL = ''; export const SUPABASE_KEY = ''; export const BILLING = true; export const PRICE_LABEL = '月額 700 円（税込）';"
 errors = []
 def device(b, edition='pro', sb=True):
     c = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
@@ -172,6 +186,31 @@ with sync_playwright() as pw:
     shares[tok2]['expires_at'] = '2020-01-01T00:00:00+00:00'; V.goto(URL + 'share.html?t=' + tok2); V.wait_for_function("document.querySelector('#msg').innerText.includes('無効か、期限が切れています')")
     A.evaluate("(()=>{const s=JSON.parse(localStorage.getItem('taxisim.share'));s.exp=Date.now()-1000;localStorage.setItem('taxisim.share',JSON.stringify(s))})()"); A.reload(); A.wait_for_function('window.__map && __app.state.me')
     A.evaluate('__app.onPos({lat:%f,lng:%f,acc:5,t:Date.now()})' % START); A.wait_for_function("!__app.state.share && !document.body.classList.contains('sharing')")
+    # 9) 課金が有効なとき：有料版は、ログインして契約した人だけ。?edition=pro や「版の切り替え」では有料版にならない
+    cF = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    cF.route(SB + '/**', handle); cF.route('**/.netlify/functions/*', fn); cF.route('**/js/config.js', lambda r: r.fulfill(status=200, content_type='application/javascript', body=CONFIG_BILLING))
+    F = cF.new_page(); F.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js')); F.add_init_script(f"window.__SB = {{ url: '{SB}', key: 'sb_publishable_test' }};")
+    F.on('pageerror', lambda e: errors.append('billing: ' + str(e))); F.on('console', lambda m: errors.append('billing: ' + m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
+    F.goto(URL + '?edition=pro'); F.wait_for_function('window.__map && __app.state.me'); pump[:] = [F]
+    assert F.evaluate('__app.state.pro') is False and F.evaluate('__app.edition') == 'free'
+    F.click('#btnMenu'); t = F.inner_text('#sheet'); assert '有料版・アカウント' in t and '月額 700 円' in t and F.locator('#sheet [data-a=report]').count() == 0 and F.locator('#sheet [data-a=share]').count() == 0
+    F.click('#sheet [data-a=set]'); assert '版の切り替え' not in F.inner_text('#dialogBox'); F.click('#dialogBox [data-a=close]')
+    ride(F); account(F); assert '申し込みには、アカウントの登録が必要' in F.inner_text('#dialogBox')
+    F.fill('#aMail', 'f@example.com'); F.fill('#aPw', 'password3'); F.click('#dialogBox [data-a=up]'); F.wait_for_function("__app.state.account?.email==='f@example.com'"); uidF = users['f@example.com']['id']
+    F.wait_for_function("document.querySelector('#dialogBox').innerText.includes('無料版をご利用中')"); assert F.locator('#dialogBox [data-a=buy]').count() == 1 and F.locator('#dialogBox [data-a=sync]').count() == 0 and F.locator('#dialogBox [data-a=portal]').count() == 0
+    F.wait_for_timeout(600); assert live(uidF) == [] and F.evaluate('__app.state.sub.status') == 'none'                              # 無料版のあいだは、記録をサーバーに送らない
+    F.screenshot(path='/tmp/sim_plan_free.png'); F.click('#dialogBox [data-a=buy]')                                                    # 申し込み → 支払い画面 → 戻ってくる
+    F.wait_for_function("window.__app && __app.state.pro === true", timeout=20000); F.wait_for_function('window.__map && __app.state.me'); assert 'paid' not in F.url and F.evaluate('__app.edition') == 'pro'
+    until(lambda: len(live(uidF)) == 1, '有料版になると、無料版のときの記録もサーバーに送られる')
+    F.click('#btnMenu'); assert F.locator('#sheet [data-a=report]').count() == 1 and F.locator('#sheet [data-a=share]').count() == 1; F.click('#sheet [data-a=account]'); F.wait_for_selector('#dialogBox [data-a=portal]')
+    t = F.inner_text('#dialogBox'); assert '有料版（月額 700 円（税込））' in t and '次回の更新日：2027年1/23' in t and F.locator('#dialogBox [data-a=buy]').count() == 0, t; F.screenshot(path='/tmp/sim_plan_pro.png')
+    F.click('#dialogBox [data-a=portal]'); F.wait_for_url('**/?portal=1'); F.wait_for_function('window.__map && __app.state.pro === true')         # 支払いと解約の管理画面へ
+    subs[uidF]['cancel_at_period_end'] = True; F.evaluate('__app.refreshSub()'); account(F); F.wait_for_function("document.querySelector('#dialogBox').innerText.includes('解約の手続き済みです。2027年1/23 まで使えます')"); F.click('#dialogBox [data-a=close]')
+    assert F.evaluate('__app.state.pro') is True                                                                                       # 解約しても、期間の終わりまでは有料版
+    subs[uidF]['status'] = 'canceled'; F.evaluate('__app.refreshSub()'); F.wait_for_function("window.__app && __app.state.pro === false", timeout=15000); F.wait_for_function('window.__map')
+    F.click('#btnMenu'); assert F.locator('#sheet [data-a=report]').count() == 0 and len(local(F)) == 1; F.click('#sheet [data-a=x]')   # 期間が終わると無料版に戻る。端末の記録は消えない
+    subs[uidF] = {'status': 'active', 'current_period_end': '2027-02-23T00:00:00+00:00', 'cancel_at_period_end': False}; F.evaluate('__app.refreshSub()'); F.wait_for_function("window.__app && __app.state.pro === true", timeout=15000); F.wait_for_function('window.__map')
+    account(F); F.click('#dialogBox [data-a=out]'); F.wait_for_function("window.__app && __app.state.pro === false && !__app.state.account", timeout=15000)   # ログアウトすると無料版に戻る
     b.close()
 print('cloud OK'); print('ERRORS:', errors or 'none')
 assert not errors

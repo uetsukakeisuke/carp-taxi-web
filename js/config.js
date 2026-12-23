@@ -7,3 +7,8 @@ export const MAPS_KEY = '';      // 運営側のキーを入れると、利用�
 // ここに入れるのは公開してよい鍵だけ（データを守るのはデータベース側の権限設定）。secret / service_role のキーは絶対に入れない。
 export const SUPABASE_URL = 'https://fzahmntkyfssamwxfcek.supabase.co';
 export const SUPABASE_KEY = 'sb_publishable_O73nNKhhur5mMjNqqglBNQ_NEBEyGu0';
+
+// 課金（Stripe）。true にすると、有料版はログインして月額プランを契約した人だけが使えるようになり、
+// 「版の切り替え」と ?edition=pro は使えなくなる。サーバー側の設定（Netlify の環境変数と Stripe の Webhook）が済んでから true にする。
+export const BILLING = false;
+export const PRICE_LABEL = '月額 700 円（税込）';

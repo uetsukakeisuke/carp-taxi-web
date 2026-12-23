@@ -2,3 +2,7 @@
 [build]
   command = "sh build.sh"
   publish = "."
+
+# 課金のためのサーバー側の処理（netlify/functions の中の 1 ファイルが 1 つの入口になる）
+[functions]
+  directory = "netlify/functions"

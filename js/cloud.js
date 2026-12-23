@@ -61,6 +61,19 @@ export async function pullKv(since) {
   return data;
 }
 
+// ---- 有料版の契約 ----
+export async function getSub() { // 自分の契約状態。契約したことが無ければ null
+  const { data, error } = await sb.from('subscriptions').select('status,current_period_end,cancel_at_period_end').maybeSingle(); if (error) fail(error);
+  return data;
+}
+export async function billing(name) { // サーバー側の処理（申し込み＝checkout、支払いと解約の管理＝portal）を呼ぶ
+  const { data } = await sb.auth.getSession(), token = data.session?.access_token; if (!token) fail(new Error('ログインが必要です'));
+  let r, j;
+  try { r = await fetch(`/.netlify/functions/${name}`, { method: 'POST', headers: { authorization: `Bearer ${token}` } }); j = await r.json(); } catch (e) { fail(new Error('Failed to fetch')); }
+  if (!r.ok) throw new Error(j?.error || '手続きを始められませんでした');
+  return j;
+}
+
 // ---- 位置情報の共有 ----
 const newToken = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join(''); // 推測できない 32 文字
 export async function startShare(userId, hours, pos) {

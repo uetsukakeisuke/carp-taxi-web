@@ -141,6 +141,38 @@ Netlify のサイトをこのリポジトリの `simulator` ブランチに連�
 
 テスト：`python3 tests/cloud.py`（本物の Supabase の代わりに、同じ形で応答する模擬サーバーを使います）。
 
+## 課金（Stripe）
+
+`js/config.js` の `BILLING` を `true` にすると、有料版は「ログインして月額プランを契約した人」だけが使えるようになります（`false` のあいだは、今までどおり「版の切り替え」で試せます）。
+
+しくみ：
+
+1. アプリの「有料版に申し込む」→ `netlify/functions/checkout` が Stripe の支払い画面の URL を作る。
+2. 支払いが済むと、Stripe が `netlify/functions/stripe-webhook` を呼ぶ。署名を確かめてから、データベースの `subscriptions` の表に契約状態を書く。
+3. アプリは、ログインのたびに自分の契約状態を読み、有料版かどうかを切り替える。
+4. 「支払い方法の変更・解約」→ `netlify/functions/portal` が Stripe の管理画面の URL を作る。
+
+準備（鍵はすべて Netlify の「Environment variables」に入れる。ファイルやチャットには書かない）：
+
+| 環境変数 | 中身 |
+| --- | --- |
+| `STRIPE_SECRET_KEY` | Stripe のシークレットキー（テスト中は `sk_test_…`） |
+| `STRIPE_PRICE_ID` | 月額プランの価格 ID（`price_…`） |
+| `STRIPE_WEBHOOK_SECRET` | Webhook の署名シークレット（`whsec_…`） |
+| `SUPABASE_URL` | Supabase の Project URL |
+| `SUPABASE_KEY` | Supabase の公開用キー |
+| `SUPABASE_SERVICE_KEY` | Supabase の secret（service_role）キー。全データを読み書きできるので、絶対に公開しない |
+
+Stripe 側：Webhook の送信先に `https://<サイト>/.netlify/functions/stripe-webhook` を登録し、`checkout.session.completed`、`customer.subscription.created`、`customer.subscription.updated`、`customer.subscription.deleted` を選ぶ。カスタマーポータル（解約の画面）を有効にする。
+
+データベース側：`supabase/schema.sql` の「3) 有料版の契約状態」を実行する。
+
+同じ Stripe のアカウントでほかの商品も売っている場合に備えて、Webhook は `STRIPE_PRICE_ID` の契約だけを扱います。
+
+有料版かどうかの判定はアプリの中で行うので、技術に詳しい人が手元で書き換えれば、端末の中だけで動く機能（日報や分析）は使えてしまいます。サーバーを使う機能（記録の保存、位置共有）まで契約者だけに絞るには、データベースの権限設定に契約状態の確認を足します（本番にする前に行う）。
+
+テスト：`node tests/billing.test.cjs`（サーバー側）、`python3 tests/cloud.py`（アプリ側の流れ）
+
 ## 紹介ページと規約類（下書き）
 
 - `about.html`：紹介ページ

@@ -68,3 +68,20 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.get_share(text) from public;
 grant execute on function public.get_share(text) to anon, authenticated;
+
+-- 3) 有料版の契約状態：本人は読むだけ。書くのは、Stripe からの通知を受けたサーバー（管理用の鍵）だけ
+create table if not exists public.subscriptions (
+  user_id                uuid        primary key references auth.users on delete cascade,
+  stripe_customer_id     text,
+  stripe_subscription_id text,
+  status                 text        not null default 'none',   -- active（有効）、past_due（支払い待ち）、canceled（解約済み）など
+  current_period_end     timestamptz,                           -- 今の契約期間の終わり
+  cancel_at_period_end   boolean     not null default false,    -- 期間の終わりで解約する予定か
+  updated_at             timestamptz not null default now()
+);
+alter table public.subscriptions enable row level security;
+drop policy if exists "subscriptions_read_own" on public.subscriptions;
+create policy "subscriptions_read_own" on public.subscriptions for select to authenticated using (user_id = auth.uid());
+create index if not exists subscriptions_by_sub on public.subscriptions (stripe_subscription_id);
+drop trigger if exists subscriptions_touch on public.subscriptions;
+create trigger subscriptions_touch before insert or update on public.subscriptions for each row execute function public.touch_updated_at();
