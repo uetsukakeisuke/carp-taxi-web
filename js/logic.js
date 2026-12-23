@@ -273,29 +273,37 @@ export const FARE = {
 };
 // 地域ごとの料金表（普通車・上限運賃）。料金改定があったらここを直す。迎車料金は会社ごとに違うので、設定で上書きできる。
 export const FARE_PRESETS = {
-  osaka: { name: '大阪', ...FARE },
-  tokyo: { name: '東京（23区・武蔵野市・三鷹市）', base: 500, baseDist: 1000, unit: 100, unitDist: 232, slowKmh: 10, slowSec: 85, pickup: 400 }, // 2026年4月20日改定
+  osaka: { name: '大阪', ...FARE, nightPct: 20, nightFrom: 22, nightTo: 5 },
+  tokyo: { name: '東京（23区・武蔵野市・三鷹市）', base: 500, baseDist: 1000, unit: 100, unitDist: 232, slowKmh: 10, slowSec: 85, pickup: 400, nightPct: 20, nightFrom: 22, nightTo: 5 }, // 2026年4月20日改定
 };
 export const FARE_FIELDS = [ // 自由設定で入力できる項目：[キー, 最小, 最大]
-  ['base', 0, 100000], ['baseDist', 1, 100000], ['unit', 1, 100000], ['unitDist', 1, 100000], ['slowKmh', 0, 100], ['slowSec', 1, 3600], ['pickup', 0, 100000],
+  ['base', 0, 100000], ['baseDist', 1, 100000], ['unit', 1, 100000], ['unitDist', 1, 100000], ['slowKmh', 0, 100], ['slowSec', 1, 3600], ['pickup', 0, 100000], ['nightPct', 0, 100], ['nightFrom', 0, 23], ['nightTo', 0, 23],
 ];
 // 設定（sel = { preset, custom, pickup }）から、実際に使う料金表を作る。おかしな値は標準の値に戻す。
 export function fareConfig(sel = {}) {
   const ok = (v, lo, hi) => v !== '' && v != null && Number.isFinite(+v) && +v >= lo && +v <= hi;
   if (sel.preset === 'custom') {
-    const c = { name: '自由設定', ...FARE };
+    const c = { name: '自由設定', ...FARE, nightPct: 20, nightFrom: 22, nightTo: 5 };
     for (const [k, lo, hi] of FARE_FIELDS) if (ok(sel.custom?.[k], lo, hi)) c[k] = +sel.custom[k];
     return c;
   }
   const c = { ...(FARE_PRESETS[sel.preset] || FARE_PRESETS.osaka) };
   if (ok(sel.pickup, 0, 100000)) c.pickup = +sel.pickup;
+  if (sel.night === false) c.nightPct = 0; // 深夜早朝割増を廃止している会社
   return c;
 }
 export const newFare = () => ({ eff: 0, dist: 0, slowSec: 0, runSec: 0, pickup: false, started: false, lastT: null, lastPos: null });
 
 // 車載メーターと同じ考え方で、低速・停車中の時間を距離に換算して 1 つの「換算距離」に積む。
 // 速度が slowKmh を超えていれば実際の距離を、以下なら 時間 × (加算距離 ÷ slowSec) を足す。
-function addSlow(f, dt, c) { f.eff += dt * c.unitDist / c.slowSec; f.slowSec += dt; f.runSec += dt; }
+// 深夜早朝割増：その時間帯は、距離と時間を割増のぶんだけ多く数える（車載メーターが加算距離・時間を短くするのと同じ結果になる）。
+export function isNight(t, c = FARE) {
+  if (!(+c.nightPct > 0)) return false;
+  const h = new Date(t).getHours(), a = +c.nightFrom, b = +c.nightTo;
+  return a === b ? false : a < b ? h >= a && h < b : h >= a || h < b;
+}
+const nightX = (f, t, c) => { if (!isNight(t, c)) return 1; f.night = true; return 1 + c.nightPct / 100; };
+function addSlow(f, dt, c, x = 1) { f.eff += dt * c.unitDist / c.slowSec * x; f.slowSec += dt; f.runSec += dt; }
 
 // 測位があったとき：前回からの距離と時間を料金に反映する。
 export function fareFix(f, p, c = FARE) {
@@ -310,8 +318,9 @@ export function fareFix(f, p, c = FARE) {
   // 速度が取れない端末では、8m 未満の動きは GPS のブレとして停車扱いにする。
   const hasSpd = Number.isFinite(p.spd) && p.spd >= 0 && dt <= 5;
   const spd = hasSpd ? p.spd : (d < 8 ? 0 : d / Math.max(dt, 1));
-  if (spd * 3.6 > c.slowKmh) { f.eff += d; f.dist += d; f.runSec += dt; }
-  else { addSlow(f, dt, c); if (spd > 1 && d < dt * 4) f.dist += d; }
+  const x = nightX(f, p.t, c);
+  if (spd * 3.6 > c.slowKmh) { f.eff += d * x; f.dist += d; f.runSec += dt; }
+  else { addSlow(f, dt, c, x); if (spd > 1 && d < dt * 4) f.dist += d; }
   f.lastPos = { lat: p.lat, lng: p.lng }; f.lastT = p.t;
   return f;
 }
@@ -320,7 +329,7 @@ export function fareFix(f, p, c = FARE) {
 export function fareTick(f, now, c = FARE) {
   if (!f.started || f.lastT == null) return f;
   const dt = (now - f.lastT) / 1000;
-  if (dt >= 3 && dt <= 15) { addSlow(f, dt, c); f.lastT = now; }
+  if (dt >= 3 && dt <= 15) { addSlow(f, dt, c, nightX(f, now, c)); f.lastT = now; }
   return f;
 }
 // 運賃：初乗り距離までは初乗り運賃。超えたら 加算距離「まで」ごとに加算額（超えた時点で 1 回目が加算される）。

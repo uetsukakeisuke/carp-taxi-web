@@ -212,3 +212,27 @@ const near = (v, want, tol) => assert.ok(Math.abs(v - want) <= tol, `${v} は ${
   const south = [north, o, { lat: o.lat, lng: east.lng }], sk2 = L.turnSketch(south, L.cumulative(south), 200); near(sk2[0][1], 78 + 56, 1.5); assert.ok(sk2[2][0] < 110 - 40);   // 南向きに走って東へ曲がるのは左折
 }
 console.log('logic: nav guide tests passed');
+// ---- 深夜早朝割増 ----
+{
+  const at = (h, m = 0, s = 0) => new Date(2026, 11, 21, h, m, s).getTime();
+  const osaka = L.fareConfig({}), off = L.fareConfig({ night: false });
+  assert.deepEqual([osaka.nightPct, osaka.nightFrom, osaka.nightTo, off.nightPct], [20, 22, 5, 0]);
+  assert.deepEqual([21, 22, 23, 0, 4, 5, 12].map(h => L.isNight(at(h), osaka)), [false, true, true, true, true, false, false]);
+  assert.equal(L.isNight(at(23), off), false); assert.equal(L.isNight(at(23), L.FARE), false);                                  // 割増の設定が無い料金表では、かからない
+  assert.equal(L.isNight(at(3), { nightPct: 20, nightFrom: 1, nightTo: 4 }), true); assert.equal(L.isNight(at(5), { nightPct: 20, nightFrom: 1, nightTo: 4 }), false);
+  // 時速 36km で 2,400m 走る（10m/秒 × 240 秒）。昼は 600 + ceil(1200/231)=6 回 → 1,200 円。夜は 2,880m 相当 → 600 + ceil(1680/231)=8 回 → 1,400 円
+  const drive = (h, c) => { const f = L.newFare(); f.started = true; f.lastT = at(h); f.lastPos = { lat: 34.7, lng: 135.5 }; for (let i = 1; i <= 240; i++) L.fareFix(f, { lat: 34.7, lng: 135.5 + i * 10 / 91290, t: at(h, 0, i), spd: 10, acc: 5 }, c); return f; };
+  const day = drive(12, osaka), night = drive(23, osaka), nightOff = drive(23, off);
+  assert.equal(L.fareMeter(day, osaka), 1200); assert.equal(L.fareMeter(night, osaka), 1400); assert.equal(L.fareMeter(nightOff, off), 1200);
+  assert.ok(Math.abs(night.dist - day.dist) < 1 && Math.abs(night.eff - day.eff * 1.2) < 1); assert.equal(night.night, true); assert.equal(day.night, undefined);   // 走った距離の表示は変わらない
+  // 停車中の時間加算も同じ割合で増える：85 秒 → 231m 相当、夜は 277.2m 相当
+  const wait = (h, c) => { const f = L.newFare(); f.started = true; f.lastT = at(h); for (let i = 1; i <= 17; i++) L.fareTick(f, at(h, 0, i * 5), c); return f.eff; };
+  assert.ok(Math.abs(wait(12, osaka) - 231) < 0.01 && Math.abs(wait(2, osaka) - 277.2) < 0.01);
+  // 22 時をまたぐ乗車は、またいだ後の分だけ割増
+  const f = L.newFare(); f.started = true; f.lastT = at(21, 58); f.lastPos = { lat: 34.7, lng: 135.5 };
+  for (let i = 1; i <= 240; i++) L.fareFix(f, { lat: 34.7, lng: 135.5 + i * 10 / 91290, t: at(21, 58, i), spd: 10, acc: 5 }, osaka);
+  assert.ok(Math.abs(f.eff - (1200 + 1200 * 1.2)) < 15, f.eff);
+  const cu = L.fareConfig({ preset: 'custom', custom: { nightPct: 30, nightFrom: 23, nightTo: 4 } }); assert.deepEqual([cu.nightPct, cu.nightFrom, cu.nightTo], [30, 23, 4]);
+  assert.equal(L.fareConfig({ preset: 'custom', custom: { nightPct: 0 } }).nightPct, 0);
+}
+console.log('logic: night surcharge tests passed');

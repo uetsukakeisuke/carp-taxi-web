@@ -184,7 +184,7 @@ function updateFare() {
   $('#fDist').textContent = (fare.dist / 1000).toFixed(1) + 'km';
   $('#fTime').textContent = mmss(fare.runSec);
   $('#fNote').textContent = fixed ? `修正済み（アプリの計算 ${L.yen(total)}）${fare.payMethod ? '・' + fare.payMethod : ''}` : meter === 'pay' && fare.payMethod && !fare.pickup ? fare.payMethod : meter === 'pay' && fare.pickup ? `運賃 ${L.yen(L.fareMeter(fare, FC))} ＋ 迎車 ${L.yen(FC.pickup)}`
-    : meter === 'occupied' ? `次の加算まで ${Math.max(1, Math.round(L.fareToNext(fare, FC)))}m` : '';
+    : meter === 'occupied' ? `次の加算まで ${Math.max(1, Math.round(L.fareToNext(fare, FC) / (L.isNight(Date.now(), FC) ? 1 + FC.nightPct / 100 : 1)))}m${L.isNight(Date.now(), FC) ? `・深夜早朝 ${FC.nightPct}% 増` : ''}` : meter === 'pay' && fare.night ? '深夜早朝割増を含む' : '';
 }
 function setStatusUi() {
   document.querySelectorAll('#meter [data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === meter || (b.dataset.m === 'pickup' && fare.pickup)));
@@ -421,7 +421,7 @@ function toggleFav() {
     const name = prompt('お気に入りの名前', pinInfo.name || pinInfo.address); if (name === null) return;
     favs.unshift({ name: name.trim() || pinInfo.name || pinInfo.address, address: pinInfo.address, lat: pinInfo.pos.lat, lng: pinInfo.pos.lng }); toast('お気に入りに登録しました');
   }
-  ls.set('favs', favs); renderPinBar();
+  ls.set('favs', favs); kvMark('favs'); renderPinBar();
 }
 const goPlace = r => { follow = false; setFollowUi(); map.setCenter(r.pos); map.setZoom(17); setPin(r.pos, r.name, r.address); };
 function showQuick() {
@@ -432,7 +432,7 @@ function showQuick() {
   box.onclick = e => {
     const n = e.target.closest('[data-n]'), f = e.target.closest('[data-f]'), x = e.target.closest('[data-fx]');
     if (n) return searchNearby(n.dataset.n);
-    if (x) { favs.splice(+x.dataset.fx, 1); ls.set('favs', favs); return showQuick(); }
+    if (x) { favs.splice(+x.dataset.fx, 1); ls.set('favs', favs); kvMark('favs'); return showQuick(); }
     if (f) { box.hidden = true; const v = favs[+f.dataset.f], pos = { lat: v.lat, lng: v.lng }; clearPin(); previewRoute(pos, v.name); } // お気に入りは、選んだらすぐルートを出す
   };
 }
@@ -670,7 +670,7 @@ const catBars = s => ['street', 'app'].map(k => `<div class="catrow"><span>${L.C
 // 走行距離計、休憩・仮眠、異常、旅客が乗車した区間）をそろえる。書式は法令では決まっていない。
 const shifts = ls.get('shifts', {}); // 営業日ごとの業務記録 { start, end, breaks, swap, sleep, incident }
 const readShift = day => shifts[day] || { breaks: [] };
-function writeShift(day, sh) { shifts[day] = sh; const keys = Object.keys(shifts).sort(); while (keys.length > 400) delete shifts[keys.shift()]; ls.set('shifts', shifts); }
+function writeShift(day, sh) { kvMark('shift:' + day); shifts[day] = sh; const keys = Object.keys(shifts).sort(); while (keys.length > 400) delete shifts[keys.shift()]; ls.set('shifts', shifts); }
 const toLocal = t => t ? new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
 const fromLocal = v => v ? new Date(v).getTime() : '';
 const mdhm = t => t ? `${md(t)} ${hm(t)}` : '';
@@ -740,7 +740,7 @@ function editShift(day) {
       <div class="actions"><button class="txt" data-a="close">キャンセル</button><button class="btn blue" style="flex:none" data-a="ok">保存</button></div>`, {
       bdel(b) { keep(); sh.breaks.splice(+b.dataset.i, 1); draw(); },
       badd() { const s0 = fromLocal($('#e_bs').value), e0 = fromLocal($('#e_be').value); if (!s0 || !e0 || e0 < s0) return toast('休憩の開始と終了を入れてください', 4000); const a = $('#e_ba').value.trim(); keep(); sh.breaks.push({ s: s0, e: e0, address: a }); sh.breaks.sort((x, y) => x.s - y.s); draw(); },
-      ok() { keep(); cfg.report = { ...m }; saveCfg(); writeShift(day, sh); closeDialog(); showReport(day); toast('保存しました'); },
+      ok() { keep(); cfg.report = { ...m }; saveCfg(); kvMark('report'); writeShift(day, sh); closeDialog(); showReport(day); toast('保存しました'); },
     });
   };
   const keep = () => { // 画面を書き直す前に、入力中の値を控える
@@ -835,17 +835,18 @@ function showStats() {
   });
 }
 // 料金の設定：地域を選ぶか、数字を自分で入れる。乗車の途中で料金表が変わらないよう、空車のときだけ変えられる
-const FARE_LABEL = { base: '初乗り運賃（円）', baseDist: '初乗り距離（m）', unit: '加算額（円）', unitDist: '加算距離（m）', slowKmh: '時間で加算する速度（km/h 以下）', slowSec: '低速時の加算間隔（秒）', pickup: '迎車料金（円）' };
+const FARE_LABEL = { base: '初乗り運賃（円）', baseDist: '初乗り距離（m）', unit: '加算額（円）', unitDist: '加算距離（m）', slowKmh: '時間で加算する速度（km/h 以下）', slowSec: '低速時の加算間隔（秒）', pickup: '迎車料金（円）', nightPct: '深夜早朝の割増（%・0 で無し）', nightFrom: '割増の開始（時）', nightTo: '割増の終了（時）' };
 function fareSettingsHtml() {
   const f = cfg.fare, lock = meter !== 'vacant' ? 'disabled' : '', c = FC;
   const opt = (v, t) => `<option value="${v}" ${f.preset === v ? 'selected' : ''}>${t}</option>`;
   const inp = k => `<label style="font-weight:400">${FARE_LABEL[k]}</label><input type="number" inputmode="decimal" data-fk="${k}" value="${c[k]}" ${lock}>`;
   return `<label>料金（地域）</label><select id="sFare" ${lock}>${Object.entries(L.FARE_PRESETS).map(([k, v]) => opt(k, v.name)).join('')}${opt('custom', '自由設定（数字を自分で入れる）')}</select>
-    <div id="sFareBox">${f.preset === 'custom' ? L.FARE_FIELDS.map(([k]) => inp(k)).join('') : `<p style="font-size:13px;color:#666;margin:6px 0">初乗り ${c.baseDist / 1000}km まで ${L.yen(c.base)}、以降 ${c.unitDist}m ごとに ${L.yen(c.unit)}、時速 ${c.slowKmh}km 以下は ${c.slowSec}秒ごとに ${L.yen(c.unit)}</p>${inp('pickup')}`}</div>
+    <div id="sFareBox">${f.preset === 'custom' ? L.FARE_FIELDS.map(([k]) => inp(k)).join('') : `<p style="font-size:13px;color:#666;margin:6px 0">初乗り ${c.baseDist / 1000}km まで ${L.yen(c.base)}、以降 ${c.unitDist}m ごとに ${L.yen(c.unit)}、時速 ${c.slowKmh}km 以下は ${c.slowSec}秒ごとに ${L.yen(c.unit)}</p>${inp('pickup')}<label class="chk" style="grid-column:1/-1"><input type="checkbox" id="sNight" ${f.night !== false ? 'checked' : ''} ${lock}> 深夜早朝（${c.nightFrom || 22}時〜${c.nightTo ?? 5}時）は ${FC.nightPct || L.FARE_PRESETS[f.preset]?.nightPct || 20}% 増しにする</label>`}</div>
     ${lock ? '<p style="font-size:13px;color:#c62828">料金の設定は、空車のときに変更できます。</p>' : ''}`;
 }
 function bindFareSettings() {
   const apply = () => { saveCfg(); FC = L.fareConfig(cfg.fare); updateFare(); };
+  if ($('#sNight')) $('#sNight').onchange = e => { cfg.fare.night = e.target.checked; apply(); };
   if ($('#sFare')) $('#sFare').onchange = e => {
     if (e.target.value === 'custom' && cfg.fare.preset !== 'custom') cfg.fare.custom = Object.fromEntries(L.FARE_FIELDS.map(([k]) => [k, FC[k]])); // 今の料金表を出発点にする
     cfg.fare.preset = e.target.value; cfg.fare.pickup = null; apply(); showSettings();
@@ -856,7 +857,7 @@ function bindFareSettings() {
   });
 }
 // ============ 有料版：アカウント、記録のサーバー保存、位置情報の共有 ============
-let cloud = null, account = null, syncing = false, syncAgain = false, syncErr = '';
+let cloud = null, account = null, syncing = false, syncAgain = false, syncErr = '', kvErr = '';
 const saveTrip = async t => { t.synced = false; await db.put('trips', t); syncTrips(); }; // 変更した記録は「未送信」にして、あとでサーバーへ送る
 async function initCloud() {
   if (!CLOUD) return;
@@ -873,7 +874,7 @@ async function initCloud() {
 }
 function setAccount(user) {
   const was = account?.id; account = user ? { id: user.id, email: user.email } : null;
-  if (account && ls.get('owner', null) !== account.id) { ls.set('owner', account.id); ls.set('pulledAt', null); } // 別のアカウントなら、サーバーの記録を最初から取り直す
+  if (account && ls.get('owner', null) !== account.id) { ls.set('owner', account.id); ls.set('pulledAt', null); ls.set('kvPulledAt', null); } // 別のアカウントなら、サーバーの記録を最初から取り直す
   if (account && was !== account.id) syncTrips();
   if (!account && share) { share = null; ls.set('share', null); document.body.classList.remove('sharing'); }
 }
@@ -898,8 +899,29 @@ async function syncTrips() {
     }
     if (last) ls.set('pulledAt', last);
     ls.set('lastSync', Date.now()); syncErr = '';
+    try { await syncKv(); kvErr = ''; } catch (e) { kvErr = e.message; console.warn('業務記録・お気に入りの同期に失敗', e); } // こちらが失敗しても、乗車記録の同期は成功として扱う
   } catch (e) { syncErr = e.message; console.warn('同期に失敗', e); }
   finally { syncing = false; if (syncAgain) { syncAgain = false; syncTrips(); } }
+}
+// 乗車記録のほかに、端末をまたいで使いたい小さなデータ：業務記録（営業日ごと）、お気に入り地点、日報の記載事項
+const kvDirty = new Set(ls.get('kvDirty', []));
+function kvMark(key) { if (!CLOUD) return; kvDirty.add(key); ls.set('kvDirty', [...kvDirty]); syncTrips(); }
+const kvRead = key => key === 'favs' ? favs : key === 'report' ? cfg.report : key.startsWith('shift:') ? shifts[key.slice(6)] ?? null : null;
+function kvApply(key, v) {
+  if (key === 'favs' && Array.isArray(v)) { favs = v; ls.set('favs', favs); }
+  else if (key === 'report' && v) { cfg.report = { company: '', driver: '', car: '', ...v }; saveCfg(); }
+  else if (key.startsWith('shift:') && v) { shifts[key.slice(6)] = v; ls.set('shifts', shifts); }
+}
+const kvLocalKeys = () => [...(favs.length ? ['favs'] : []), ...(Object.values(cfg.report).some(Boolean) ? ['report'] : []), ...Object.keys(shifts).map(d => 'shift:' + d)];
+async function syncKv() {
+  const since = ls.get('kvPulledAt', null), got = await cloud.pullKv(since), seen = new Set(); let last = since;
+  for (const r of got) { last = r.updated_at; seen.add(r.key); if (!kvDirty.has(r.key)) kvApply(r.key, r.value); } // 端末側に未送信の変更があるものは、端末側を優先する
+  if (since == null) for (const k of kvLocalKeys()) if (!seen.has(k)) kvDirty.add(k);                               // このアカウントで初めての同期：この端末にだけあるものを送る
+  ls.set('kvPulledAt', last || '1970-01-01T00:00:00+00:00');
+  const snap = [...kvDirty].map(k => [k, JSON.stringify(kvRead(k))]);
+  if (snap.length) await cloud.pushKv(account.id, snap.map(([key, j]) => ({ key, value: JSON.parse(j) })));
+  for (const [k, j] of snap) if (JSON.stringify(kvRead(k)) === j) kvDirty.delete(k);                                // 送っている間に変わったものは、次の回でもう一度送る
+  ls.set('kvDirty', [...kvDirty]);
 }
 const busy = (b, on) => { if (b) { b.disabled = on; b.style.opacity = on ? .5 : ''; } };
 function showAccount(note = '', err = '') {
@@ -908,7 +930,7 @@ function showAccount(note = '', err = '') {
   if (account) {
     const last = ls.get('lastSync', 0);
     return dialog(`${head}<div class="addr">👤 ${esc(account.email)}</div>
-      <p style="font-size:14px;color:#555">乗車記録はサーバーに保存され、同じアカウントでログインした端末で同じ記録を使えます。<br>${syncErr ? `<span style="color:#c62828">同期できていません：${esc(syncErr)}</span>` : last ? `最後の同期：${md(last)} ${hm(last)}` : 'まだ同期していません'}</p>
+      <p style="font-size:14px;color:#555">乗車記録・業務記録・お気に入りはサーバーに保存され、同じアカウントでログインした端末で同じものを使えます。<br>${syncErr ? `<span style="color:#c62828">同期できていません：${esc(syncErr)}</span>` : last ? `最後の同期：${md(last)} ${hm(last)}` : 'まだ同期していません'}${kvErr ? `<br><span style="color:#c62828">業務記録とお気に入りは同期できていません：${esc(kvErr)}</span>` : ''}</p>
       <div class="row"><button class="btn blue" data-a="sync">今すぐ同期</button><button class="btn" data-a="out">ログアウト</button></div>
       <div class="actions"><button class="txt" data-a="close">閉じる</button></div>`, {
       async sync(b) { busy(b, true); await syncTrips(); showAccount(syncErr ? '' : '同期しました'); },
@@ -917,7 +939,8 @@ function showAccount(note = '', err = '') {
         busy(b, true);
         try { if (share) await stopShare(); await cloud.signOut(); } catch (e) { return showAccount('', e.message); }
         for (const t of await db.all('trips')) if (t.synced) await db.del('trips', t.id); // サーバーに保存済みの記録は、この端末から消す（サーバーには残る）
-        ls.set('pulledAt', null); ls.set('owner', null); ls.set('lastSync', 0); setAccount(null); showAccount('ログアウトしました');
+        if (!kvDirty.size) { favs = []; ls.set('favs', favs); for (const d of Object.keys(shifts)) delete shifts[d]; ls.set('shifts', shifts); cfg.report = { company: '', driver: '', car: '' }; saveCfg(); } // サーバーに保存済みの業務記録・お気に入りも端末から消す
+        ls.set('pulledAt', null); ls.set('kvPulledAt', null); ls.set('owner', null); ls.set('lastSync', 0); setAccount(null); showAccount('ログアウトしました');
       },
     });
   }
@@ -1018,7 +1041,7 @@ function showMenu() {
     share: go(showShare), account: go(() => showAccount()),
     report: go(() => showReport()), analysis: go(() => showAnalysis()),
     explore: go(openExplore), trips: go(showTripList), stats: go(showStats), set: go(showSettings),
-    fare: go(() => { const c = FC; dialog(`<h2>料金のしくみ</h2><p style="color:#666">${esc(c.name)}の料金（設定で変更できます）</p><p>初乗り <b>${c.baseDist / 1000}km まで ${L.yen(c.base)}</b></p><p>以降 <b>${c.unitDist}m ごとに ${L.yen(c.unit)}</b></p><p>時速 ${c.slowKmh}km 以下のときは <b>${Math.floor(c.slowSec / 60)}分${c.slowSec % 60}秒ごとに ${L.yen(c.unit)}</b>（時間距離併用制）</p><p>迎車 <b>${L.yen(c.pickup)}</b>（1 回の乗車につき 1 度だけ）</p><p style="font-size:13px;color:#666">このアプリの料金はシミュレーションです。実際の運賃は車載メーターの表示に従います。</p><div class="actions"><button class="txt" data-a="close">閉じる</button></div>`); }),
+    fare: go(() => { const c = FC; dialog(`<h2>料金のしくみ</h2><p style="color:#666">${esc(c.name)}の料金（設定で変更できます）</p><p>初乗り <b>${c.baseDist / 1000}km まで ${L.yen(c.base)}</b></p><p>以降 <b>${c.unitDist}m ごとに ${L.yen(c.unit)}</b></p><p>時速 ${c.slowKmh}km 以下のときは <b>${Math.floor(c.slowSec / 60)}分${c.slowSec % 60}秒ごとに ${L.yen(c.unit)}</b>（時間距離併用制）</p><p>迎車 <b>${L.yen(c.pickup)}</b>（1 回の乗車につき 1 度だけ）</p><p>深夜早朝 <b>${c.nightPct > 0 ? `${c.nightFrom}時〜${c.nightTo}時は ${c.nightPct}% 増し` : '割増なし'}</b></p><p style="font-size:13px;color:#666">このアプリの料金はシミュレーションです。実際の運賃は車載メーターの表示に従います。</p><div class="actions"><button class="txt" data-a="close">閉じる</button></div>`); }),
     legend: go(() => { cfg.legend = !cfg.legend; saveCfg(); renderRecords(); }),
     ic: go(() => { cfg.ic = !cfg.ic; saveCfg(); drawIc(); if (cfg.ic) toast('IC の位置は目安です。ずれていたら設定から調整できます', 4500); }),
     traffic: go(() => setTraffic(!cfg.traffic)),
@@ -1065,5 +1088,5 @@ function initUi() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') meterTick(); else saveActive(); });
   setFollowUi(); updateScale();
 }
-window.__app = { edition: PRO ? 'pro' : 'free', previewRoute, sync: () => syncTrips(), trips: () => db.all('trips'), get state() { return { account, share, syncErr, trip, nav, records, me, meter, fare, total: L.fareTotal(fare, FC), fc: FC }; }, onPos: p => onPos(p), cfg };
+window.__app = { edition: PRO ? 'pro' : 'free', previewRoute, sync: () => syncTrips(), trips: () => db.all('trips'), get state() { return { account, share, syncErr, kvErr, favs, shifts, trip, nav, records, me, meter, fare, total: L.fareTotal(fare, FC), fc: FC }; }, onPos: p => onPos(p), cfg };
 boot();

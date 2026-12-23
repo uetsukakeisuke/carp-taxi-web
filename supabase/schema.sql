@@ -23,6 +23,21 @@ drop trigger if exists trips_touch on public.trips;
 create trigger trips_touch before insert or update on public.trips for each row execute function public.touch_updated_at();
 create index if not exists trips_user_updated on public.trips (user_id, updated_at);
 
+-- 1.5) 業務記録（業務開始・終了、休憩など）、お気に入り地点、日報の記載事項：本人だけが読み書きできる
+create table if not exists public.userdata (
+  user_id    uuid        not null default auth.uid() references auth.users on delete cascade,
+  key        text        not null,                 -- 'shift:2026-12-21'、'favs'、'report' など
+  value      jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (user_id, key)
+);
+alter table public.userdata enable row level security;
+drop policy if exists "userdata_own" on public.userdata;
+create policy "userdata_own" on public.userdata for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop trigger if exists userdata_touch on public.userdata;
+create trigger userdata_touch before insert or update on public.userdata for each row execute function public.touch_updated_at();
+
 -- 2) 位置情報の共有：書けるのは本人だけ。見るのは下の関数からだけ
 create table if not exists public.shares (
   token      text        primary key,              -- 共有リンクに入る、推測できない長い文字列

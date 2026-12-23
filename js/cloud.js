@@ -50,6 +50,17 @@ export async function pullTrips(since) { // since より後にサーバーで更
   }
 }
 
+// ---- 業務記録・お気に入りなど（名前つきの小さなデータ）----
+export async function pushKv(userId, rows) { // rows: [{ key, value }]
+  const { error } = await sb.from('userdata').upsert(rows.map(r => ({ ...r, user_id: userId })), { onConflict: 'user_id,key' }); if (error) fail(error);
+}
+export async function pullKv(since) {
+  let q = sb.from('userdata').select('key,value,updated_at').order('updated_at', { ascending: true }).limit(1000);
+  if (since) q = q.gt('updated_at', since);
+  const { data, error } = await q; if (error) fail(error);
+  return data;
+}
+
 // ---- 位置情報の共有 ----
 const newToken = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join(''); // 推測できない 32 文字
 export async function startShare(userId, hours, pos) {

@@ -1,6 +1,9 @@
 # タクシーシミュレーター：地図を模擬して、ブラウザで主要な操作を通すテスト（Playwright と Chrome が必要）
 import json, sys, os, threading, http.server, functools, time
 from playwright.sync_api import sync_playwright
+import time as _t
+_o = 12 - _t.gmtime().tm_hour; _o = _o + 24 if _o < -12 else _o
+DAY_TZ = 'Etc/GMT' + ('' if _o == 0 else ('-' if _o > 0 else '+') + str(abs(_o)))   # テストを夜に動かしても深夜割増がかからないよう、いつも正午ごろになる時刻帯
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = 8765
@@ -31,7 +34,7 @@ errors, requests = [], []
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
-    ctx = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    ctx = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
     pg = ctx.new_page()
     pg.on('pageerror', lambda e: errors.append('pageerror: ' + str(e)))
     pg.on('console', lambda m: errors.append('console: ' + m.text) if m.type == 'error' else None)
@@ -185,7 +188,7 @@ with sync_playwright() as p:
     press('vacant'); pg.wait_for_function("__app.state.meter==='vacant'"); pg.set_viewport_size({'width': 390, 'height': 844})
 
     # 11) 有料版の設定に差し替えると、配車記録・探索ナビ・統計オーバーレイ・高速 IC が使える。運営側のキーがあれば入力画面は出ない
-    c2 = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    c2 = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
     c2.route('**/js/config.js', lambda r: r.fulfill(status=200, content_type='text/javascript', body="export const EDITION = 'pro'; export const MAPS_KEY = 'OPERATOR_KEY'; export const SUPABASE_URL = ''; export const SUPABASE_KEY = '';"))
     c2.route('https://routes.googleapis.com/**', lambda r: (keys.append(r.request.headers.get('x-goog-api-key')), r.fulfill(status=200, content_type='application/json', body=json.dumps(routes))))
     keys = []; q = c2.new_page(); q.on('pageerror', lambda e: errors.append('pro pageerror: ' + str(e))); q.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
@@ -233,7 +236,7 @@ with sync_playwright() as p:
     assert no_overlap_page(q, ['#sheet', '#fare', '[data-m=vacant]', '[data-m=pay]', '#btnMenu']) == 5; q.screenshot(path='/tmp/sim_analysis_land.png'); q.click('#sheet [data-a=x]')
     c2.close(); print('pro edition OK')
     # 13) 課金ができるまでの仮の切り替え：?edition=pro で有料版、?edition=free で無料版に戻る
-    c3 = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    c3 = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
     e = c3.new_page(); e.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
     e.goto(URL + '?edition=pro'); e.wait_for_function('window.__map'); assert e.evaluate('[__app.edition, location.search]') == ['pro', '']
     e.goto(URL); e.wait_for_function('window.__map'); assert e.evaluate('__app.edition') == 'pro'

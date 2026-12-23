@@ -1,6 +1,9 @@
 # 営業日報（業務記録）・金額の修正・手取りの見込みのテスト（有料版）。Playwright と Chrome が必要。
 import json, os, threading, http.server, functools
 from playwright.sync_api import sync_playwright
+import time as _t
+_o = 12 - _t.gmtime().tm_hour; _o = _o + 24 if _o < -12 else _o
+DAY_TZ = 'Etc/GMT' + ('' if _o == 0 else ('-' if _o > 0 else '+') + str(abs(_o)))   # テストを夜に動かしても深夜割増がかからないよう、いつも正午ごろになる時刻帯
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = 8767
@@ -13,7 +16,7 @@ errors = []
 
 with sync_playwright() as pw:
     b = pw.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
-    c = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP', timezone_id='Asia/Tokyo', accept_downloads=True)
+    c = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP', accept_downloads=True)
     p = c.new_page(); p.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
     p.add_init_script("window.__SB = { url: '', key: '' }; window.print = () => { window.__printed = document.querySelector('#print').innerHTML; };")
     p.on('pageerror', lambda e: errors.append(str(e))); p.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
@@ -78,6 +81,17 @@ with sync_playwright() as pw:
     f = c.new_page(); f.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js')); f.goto(URL + '?edition=free'); f.wait_for_function('window.__map && __app.state.me')
     f.click('#meter [data-m=occupied]'); f.wait_for_function("__app.state.meter==='occupied'"); f.click('#meter [data-m=pay]'); f.wait_for_function("__app.state.meter==='pay'"); assert f.locator('#fFix').is_hidden()
     f.click('#btnMenu'); assert f.locator('#sheet [data-a=report]').count() == 0
+    # 12) 深夜早朝割増：夜の時間帯は表示に出て、設定で外せる。乗車の途中では変えられない
+    o = 1 - _t.gmtime().tm_hour; o = o + 24 if o < -12 else o; night_tz = 'Etc/GMT' + ('' if o == 0 else ('-' if o > 0 else '+') + str(abs(o)))   # ブラウザの時計が午前 1 時ごろになる時刻帯
+    cn = b.new_context(timezone_id=night_tz, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    n = cn.new_page(); n.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js')); n.add_init_script("window.__SB = { url: '', key: '' };"); n.on('pageerror', lambda e: errors.append('night: ' + str(e)))
+    n.goto(URL + '?edition=free'); n.wait_for_function('window.__map && __app.state.me'); assert n.evaluate('new Date().getHours()') in (0, 1, 2)
+    n.click('#meter [data-m=occupied]'); n.wait_for_function("__app.state.meter==='occupied'"); assert '深夜早朝 20% 増' in n.inner_text('#fNote'), n.inner_text('#fNote')
+    n.click('#btnMenu'); n.click('#sheet [data-a=fare]'); assert '22時〜5時は 20% 増し' in n.inner_text('#dialogBox'); n.click('#dialogBox [data-a=close]')
+    n.click('#btnMenu'); n.click('#sheet [data-a=set]'); n.wait_for_selector('#sNight'); assert n.locator('#sNight').is_checked() and n.locator('#sNight').is_disabled(); n.click('#dialogBox [data-a=close]')
+    n.click('#meter [data-m=vacant]'); n.wait_for_function("__app.state.meter==='vacant'"); n.click('#btnMenu'); n.click('#sheet [data-a=set]'); n.wait_for_selector('#sNight'); n.uncheck('#sNight'); n.screenshot(path='/tmp/sim_night.png'); n.click('#dialogBox [data-a=close]')
+    assert n.evaluate('__app.state.fc.nightPct') == 0; n.click('#meter [data-m=occupied]'); n.wait_for_function("__app.state.meter==='occupied'"); assert '深夜早朝' not in n.inner_text('#fNote')
+    n.click('#btnMenu'); n.click('#sheet [data-a=fare]'); assert '割増なし' in n.inner_text('#dialogBox')
     b.close()
 print('report OK'); print('ERRORS:', errors or 'none')
 assert not errors

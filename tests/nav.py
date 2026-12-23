@@ -1,6 +1,9 @@
 # ナビ画面（案内名・曲がり角の概略図・高速の IC/JCT 案内）のテスト。Playwright と Chrome が必要。
 import json, os, threading, http.server, functools
 from playwright.sync_api import sync_playwright
+import time as _t
+_o = 12 - _t.gmtime().tm_hour; _o = _o + 24 if _o < -12 else _o
+DAY_TZ = 'Etc/GMT' + ('' if _o == 0 else ('-' if _o > 0 else '+') + str(abs(_o)))   # テストを夜に動かしても深夜割増がかからないよう、いつも正午ごろになる時刻帯
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = 8768
@@ -36,7 +39,7 @@ errors = []
 
 with sync_playwright() as pw:
     b = pw.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
-    c = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP', timezone_id='Asia/Tokyo')
+    c = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
     c.route('https://routes.googleapis.com/**', lambda r: r.fulfill(status=200, content_type='application/json', body=json.dumps(routes)))
     p = c.new_page(); p.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js')); p.add_init_script("window.__SB = { url: '', key: '' };")
     p.on('pageerror', lambda e: errors.append(str(e))); p.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)

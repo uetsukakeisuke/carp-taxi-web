@@ -3,6 +3,9 @@
 import json, os, re, base64, threading, http.server, functools, time
 from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import sync_playwright
+import time as _t
+_o = 12 - _t.gmtime().tm_hour; _o = _o + 24 if _o < -12 else _o
+DAY_TZ = 'Etc/GMT' + ('' if _o == 0 else ('-' if _o > 0 else '+') + str(abs(_o)))   # テストを夜に動かしても深夜割増がかからないよう、いつも正午ごろになる時刻帯
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = 8766
@@ -14,7 +17,7 @@ SB = 'https://mock.supabase.co'
 START = (34.7025, 135.4959)
 
 # ---- 模擬サーバー ----
-users, tokens, trips, shares, clock = {}, {}, {}, {}, [0]   # users[email]={id,pw}  tokens[access]=uid  trips[(uid,id)]=row  shares[token]=row
+users, tokens, trips, shares, kv, clock = {}, {}, {}, {}, {}, [0]   # users[email]={id,pw}  tokens[access]=uid  trips[(uid,id)]=row  shares[token]=row
 CORS = {'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*', 'access-control-expose-headers': '*'}
 def stamp(): clock[0] += 1; return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(1797750000 + clock[0])) + '+00:00'
 def b64(o): return base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip('=')
@@ -49,6 +52,16 @@ def handle(route):
         rows = sorted((r for (o, _), r in trips.items() if o == uid), key=lambda r: (r['updated_at'], r['id']))
         if 'updated_at' in q: rows = [r for r in rows if r['updated_at'] > q['updated_at'].replace('gt.', '')]
         off = int(q.get('offset', 0)); return out(200, [{k: r[k] for k in ('id', 'data', 'deleted', 'updated_at')} for r in rows[off:off + int(q.get('limit', 1000))]])
+    if path == '/rest/v1/userdata':
+        if not uid: return out(401, {'message': 'JWT required'})
+        if KV_MISSING[0]: return out(404, {'code': 'PGRST205', 'message': "Could not find the table 'public.userdata' in the schema cache"})
+        if rq.method == 'POST':
+            for r in body:
+                assert r['user_id'] == uid; kv[(uid, r['key'])] = {**r, 'updated_at': stamp()}
+            return out(201)
+        rows = sorted((r for (o, _), r in kv.items() if o == uid), key=lambda r: r['updated_at'])
+        if 'updated_at' in q: rows = [r for r in rows if r['updated_at'] > q['updated_at'].replace('gt.', '')]
+        return out(200, [{k: r[k] for k in ('key', 'value', 'updated_at')} for r in rows])
     if path == '/rest/v1/shares':
         if not uid: return out(401, {'message': 'JWT required'})
         if rq.method == 'POST': shares[body['token']] = {**body, 'updated_at': time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime())}; return out(201)
@@ -64,9 +77,10 @@ def handle(route):
         return out(200, [{k: s.get(k) for k in ('lat', 'lng', 'heading', 'status', 'updated_at', 'expires_at')}] if ok else [])
     return out(404, {'message': 'not mocked: ' + rq.method + ' ' + path})
 
+KV_MISSING = [False]
 errors = []
 def device(b, edition='pro', sb=True):
-    c = b.new_context(viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    c = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
     c.route(SB + '/**', handle); c.route('**/tile.openstreetmap.org/**', lambda r: r.fulfill(status=204, body=''))
     p = c.new_page(); p.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
     p.add_init_script(f"window.__SB = {{ url: '{SB}', key: 'sb_publishable_test' }};" if sb else "window.__SB = { url: '', key: '' };")   # 本物のサーバーには決してつながない
@@ -119,6 +133,23 @@ with sync_playwright() as pw:
     B.reload(); B.wait_for_function('window.__map'); B.wait_for_timeout(500); assert B.evaluate('__app.state.account') is None
     A.reload(); A.wait_for_function("window.__map && __app.state.account?.email==='a@example.com'")   # 開き直してもログインしたまま
     pump[:] = [A]
+    # 5.5) 業務記録とお気に入りも同じアカウントの端末で共有される
+    A.wait_for_function('__app.state.me'); A.once('dialog', lambda d: d.accept('いつもの駐車場'))
+    A.focus('#q'); A.click('#results [data-n=parking]'); A.locator('#results [data-i]').first.click(); A.wait_for_selector('#pinBar:not([hidden])'); A.click('#pinBar [data-a=fav]'); A.wait_for_function("document.querySelector('#pinBar').innerText.includes('★ 登録済み')"); A.click('#pinBar [data-a=x]'); A.click('#btnFollow')
+    until(lambda: kv.get((uidA, 'favs'), {}).get('value', [{}])[0].get('name') == 'いつもの駐車場', 'お気に入りがサーバーに送られる')
+    A.click('#btnMenu'); A.click('#sheet [data-a=report]'); A.wait_for_selector('#sheet [data-a=sStart]'); A.click('#sheet [data-a=sStart]'); A.wait_for_selector('#odo'); A.fill('#odo', '120000'); A.click('#dialogBox [data-a=ok]')
+    until(lambda: any(k.startswith('shift:') and r['value']['start']['odo'] == 120000 for (o, k), r in kv.items() if o == uidA), '業務記録がサーバーに送られる')
+    A.click('#sheet [data-a=sEdit]'); A.wait_for_selector('#e_dr'); A.fill('#e_dr', '山田太郎'); A.click('#dialogBox [data-a=ok]'); until(lambda: kv.get((uidA, 'report'), {}).get('value', {}).get('driver') == '山田太郎', '記載事項がサーバーに送られる'); A.click('#sheet [data-a=x]')
+    cD, D = device(b); D.once('dialog', lambda d: d.accept('自分だけの場所'))                                        # 別の端末：ログイン前に付けたお気に入りは、ログインしたときに合流する…のではなく、サーバーに同じ名前のデータがあればサーバー側が使われる
+    login(D, 'a@example.com', 'password1'); D.wait_for_function("__app.state.account?.email==='a@example.com'"); pump[:] = [D]
+    until(lambda: D.evaluate("__app.state.favs.length===1 && __app.state.favs[0].name==='いつもの駐車場' && Object.values(__app.state.shifts).some(s=>s.start?.odo===120000)"), '別の端末にお気に入りと業務記録が届く')
+    D.click('#dialogBox [data-a=close]'); D.click('#btnMenu'); D.click('#sheet [data-a=report]'); D.wait_for_selector('#sheet .shift'); assert '距離計 120,000km' in D.inner_text('#sheet .shift') and '山田太郎' in D.inner_text('#sheet .shift'); D.click('#sheet [data-a=x]')
+    D.focus('#q'); D.wait_for_selector('#results .favrow'); D.click('#results [data-fx="0"]'); until(lambda: kv[(uidA, 'favs')]['value'] == [], '別の端末での変更がサーバーに届く')
+    pump[:] = [A]; A.evaluate('__app.sync()'); until(lambda: A.evaluate('__app.state.favs.length') == 0, '変更がもう片方の端末に届く')
+    account(D); D.click('#dialogBox [data-a=out]'); D.wait_for_function("document.querySelector('#dialogBox').innerText.includes('ログアウトしました')"); assert D.evaluate("[__app.state.favs.length, Object.keys(__app.state.shifts).length]") == [0, 0]; cD.close()
+    # データベースが古く、業務記録用の表がまだ無いときは、乗車記録の同期は続けたまま、その旨を表示する
+    KV_MISSING[0] = True; A.evaluate('__app.sync()'); until(lambda: A.evaluate('!!__app.state.kvErr && !__app.state.syncErr'), '表が無いときの扱い'); account(A); assert '業務記録とお気に入りは同期できていません' in A.inner_text('#dialogBox'); A.click('#dialogBox [data-a=close]')
+    KV_MISSING[0] = False; A.evaluate('__app.sync()'); until(lambda: A.evaluate('!__app.state.kvErr'), '表ができれば同期に戻る')
     # 6) 位置情報の共有：ログインしていないと使えない。リンクを作ると、開いた人が現在地を見られる
     B.click('#btnMenu'); B.click('#sheet [data-a=share]'); assert 'ログインが必要' in B.inner_text('#dialogBox'); cB.close()
     A.wait_for_function('__app.state.me'); A.click('#btnMenu'); A.click('#sheet [data-a=share]'); A.click('#shHours [data-h="3"]'); A.click('#dialogBox [data-a=start]'); A.wait_for_selector('#shUrl')
@@ -126,7 +157,7 @@ with sync_playwright() as pw:
     assert re.fullmatch(r'[0-9a-f]{32}', tok) and link.startswith(URL + 'share.html?t=') and abs(s['lat'] - START[0]) < .01 and s['status'] == 'vacant' and s['user_id'] == uidA
     assert 3 * 3600 - 60 < time.mktime(time.strptime(s['expires_at'][:19], '%Y-%m-%dT%H:%M:%S')) - time.mktime(time.gmtime()) < 3 * 3600 + 60
     assert A.evaluate("document.body.classList.contains('sharing')"); A.screenshot(path='/tmp/sim_share.png'); A.click('#dialogBox [data-a=close]')
-    cV, V = b.new_context(viewport={'width': 390, 'height': 844}, locale='ja-JP'), None; cV.route(SB + '/**', handle); cV.route('**/tile.openstreetmap.org/**', lambda r: r.fulfill(status=204, body=''))
+    cV, V = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, locale='ja-JP'), None; cV.route(SB + '/**', handle); cV.route('**/tile.openstreetmap.org/**', lambda r: r.fulfill(status=204, body=''))
     V = cV.new_page(); V.add_init_script(f"window.__SB = {{ url: '{SB}', key: 'sb_publishable_test' }};"); V.on('pageerror', lambda e: errors.append('share: ' + str(e)))
     V.goto(link); V.wait_for_selector('#bar:not([hidden])'); print('view:', V.inner_text('#bar').replace('\n', ' | '), V.locator('.car').count()); assert V.inner_text('#st') == '空車' and 'まで' in V.inner_text('#until') and V.locator('.car').count() == 1 and '現在地' in V.inner_text('#when')
     A.click('#meter [data-m=occupied]'); until(lambda: shares[tok]['status'] == 'occupied', 'メーターを押すとすぐ共有先に伝わる'); V.reload(); V.wait_for_selector('#bar:not([hidden])'); assert V.inner_text('#st') == '実車'; V.screenshot(path='/tmp/sim_share_view.png')
