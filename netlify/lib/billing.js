@@ -3,12 +3,12 @@
 //   STRIPE_SECRET_KEY      Stripe のシークレットキー（テスト用は sk_test_…）
 //   STRIPE_PRICE_ID        月額プランの価格 ID（price_…）
 //   STRIPE_WEBHOOK_SECRET  Webhook の署名シークレット（whsec_…）
-//   SUPABASE_URL           Supabase の Project URL
-//   SUPABASE_KEY           Supabase の公開用キー（ログインの確認に使う）
 //   SUPABASE_SERVICE_KEY   Supabase の secret / service_role キー（契約状態の書き込みに使う。絶対に公開しない）
 const crypto = require('crypto');
 
-const env = k => { const v = process.env[k]; if (!v) throw Object.assign(new Error(`環境変数 ${k} が設定されていません`), { status: 500 }); return v; };
+// 公開してよい値（アプリの js/config.js と同じ）はここに持つ。環境変数に入れると、Netlify が「公開ファイルに鍵が含まれている」と誤って止めてしまうため。
+const PUBLIC = { SUPABASE_URL: 'https://fzahmntkyfssamwxfcek.supabase.co', SUPABASE_KEY: 'sb_publishable_O73nNKhhur5mMjNqqglBNQ_NEBEyGu0' };
+const env = k => { const v = process.env[k] || PUBLIC[k]; if (!v) throw Object.assign(new Error(`環境変数 ${k} が設定されていません`), { status: 500 }); return v; };
 const json = (status, body) => ({ statusCode: status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body: JSON.stringify(body) });
 const fail = (status, message) => Object.assign(new Error(message), { status });
 

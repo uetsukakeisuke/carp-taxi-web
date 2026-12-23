@@ -159,8 +159,6 @@ Netlify のサイトをこのリポジトリの `simulator` ブランチに連�
 | `STRIPE_SECRET_KEY` | Stripe のシークレットキー（テスト中は `sk_test_…`） |
 | `STRIPE_PRICE_ID` | 月額プランの価格 ID（`price_…`） |
 | `STRIPE_WEBHOOK_SECRET` | Webhook の署名シークレット（`whsec_…`） |
-| `SUPABASE_URL` | Supabase の Project URL |
-| `SUPABASE_KEY` | Supabase の公開用キー |
 | `SUPABASE_SERVICE_KEY` | Supabase の secret（service_role）キー。全データを読み書きできるので、絶対に公開しない |
 
 Stripe 側：Webhook の送信先に `https://<サイト>/.netlify/functions/stripe-webhook` を登録し、`checkout.session.completed`、`customer.subscription.created`、`customer.subscription.updated`、`customer.subscription.deleted` を選ぶ。カスタマーポータル（解約の画面）を有効にする。
