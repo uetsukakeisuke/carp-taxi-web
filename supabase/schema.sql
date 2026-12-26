@@ -85,3 +85,20 @@ create policy "subscriptions_read_own" on public.subscriptions for select to aut
 create index if not exists subscriptions_by_sub on public.subscriptions (stripe_subscription_id);
 drop trigger if exists subscriptions_touch on public.subscriptions;
 create trigger subscriptions_touch before insert or update on public.subscriptions for each row execute function public.touch_updated_at();
+
+-- ---- 有料版の案内の記録（売れるかどうかを確かめるための数） ----
+-- 無料版で有料の機能を押した回数と、「発売されたら使いたい／いまは使わない」の答え。名前・連絡先・位置情報は入れない。
+-- 書き込みだけを全員に許し、読むのは管理画面（Table Editor）からだけ。
+create table if not exists public.feedback (
+  id         bigint generated always as identity primary key,
+  created_at timestamptz not null default now(),
+  device     text not null check (char_length(device) between 8 and 40),   -- 同じ端末を二重に数えないための、でたらめな番号
+  kind       text not null check (kind in ('open', 'want', 'no')),         -- open＝案内が出た、want＝使いたい、no＝いまは使わない
+  feature    text check (char_length(feature) <= 40),                      -- どこから出たか（search、route、menu）
+  choice     text check (char_length(choice) <= 40),                       -- いちばん使いたい機能（nav、report、analysis、sync）
+  edition    text check (char_length(edition) <= 10)
+);
+alter table public.feedback enable row level security;
+drop policy if exists "feedback_insert_any" on public.feedback;
+create policy "feedback_insert_any" on public.feedback for insert to anon, authenticated with check (true);
+grant insert on public.feedback to anon, authenticated;

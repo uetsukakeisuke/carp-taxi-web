@@ -35,6 +35,8 @@ errors, requests = [], []
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
     ctx = b.new_context(timezone_id=DAY_TZ, viewport={'width': 390, 'height': 844}, geolocation={'latitude': START[0], 'longitude': START[1], 'accuracy': 8}, permissions=['geolocation'], locale='ja-JP')
+    fbs = []   # 有料版の案内で送られる記録（本物のサーバーには送らない）
+    ctx.route('**/rest/v1/feedback', lambda r: (fbs.append(json.loads(r.request.post_data)), r.fulfill(status=201, body='')))
     pg = ctx.new_page()
     pg.on('pageerror', lambda e: errors.append('pageerror: ' + str(e)))
     pg.on('console', lambda m: errors.append('console: ' + m.text) if m.type == 'error' else None)
@@ -69,7 +71,8 @@ with sync_playwright() as p:
     pg.goto(URL); pg.wait_for_selector('#sKey'); print('setup dialog OK')
     # 2) 地図スタブで起動。削除した機能の部品が無いこと
     pg.add_init_script(path=os.path.join(ROOT, 'tests', 'stub.js'))
-    pg.route('https://routes.googleapis.com/**', lambda r: r.fulfill(status=200, content_type='application/json', body=json.dumps(routes)))
+    prefs = []   # ルート検索の種類（渋滞を考慮する検索は料金が高い）
+    pg.route('https://routes.googleapis.com/**', lambda r: (prefs.append(json.loads(r.request.post_data)['routingPreference']), r.fulfill(status=200, content_type='application/json', body=json.dumps(routes))))
     pg.goto(URL); pg.wait_for_function('window.__map && window.__app.state.me')
     for sel in ('#btnS', '#btnPlate', '.private', '#chkPrivate', '.dot.vip', '.dot.ng', '#btnExplore'):
         assert pg.locator(sel).count() == 0, sel
@@ -115,10 +118,25 @@ with sync_playwright() as p:
     pg.screenshot(path='/tmp/sim_trip.png'); pg.click('#sheet [data-a=x]')
 
     # 7) 無料版：地図をタップしても配車記録は登録できず、メニューにドライバー向けの項目が無い
-    pg.evaluate('window.__map.h.click({latLng:new google.maps.LatLng(34.7025,135.4959)})'); pg.wait_for_selector('#pinBar:not([hidden])')
-    assert pg.locator('#pinBar [data-a=rec]').count() == 0 and pg.locator('#pinBar [data-a=nav]').count() == 1; pg.click('#pinBar [data-a=x]')
+    pg.evaluate('window.__map.h.click({latLng:new google.maps.LatLng(34.7025,135.4959)})'); pg.wait_for_timeout(200)
+    assert pg.locator('#pinBar').is_hidden()                                                        # 無料版では、地図をタップしても地点の操作は出ない
     pg.click('#btnMenu'); items = [e.get_attribute('data-a') for e in pg.locator('#sheet .menu [data-a]').element_handles()]; print('free menu:', items)
-    assert items == ['trips', 'traffic', 'fare', 'set'], items; pg.click('#sheet [data-a=x]')
+    assert items == ['trips', 'traffic', 'fare', 'pro', 'set'], items; pg.click('#sheet [data-a=x]')
+    # 7.1) 無料版では検索・ルート・ナビの代わりに有料版の案内が出て、押された機能と答えだけが記録される
+    fbs.clear(); assert pg.get_attribute('#q', 'readonly') is not None and not pg.locator('#btnTwo').is_visible()
+    pg.click('#q'); pg.wait_for_selector('#dialogBox #upWant'); assert '準備中' in pg.inner_text('#dialogBox h2') and '月額 700 円' in pg.inner_text('#dialogBox') and pg.locator('#results').is_hidden(); pg.screenshot(path='/tmp/sim_upsell.png')
+    pg.click('#upWant [data-w=nav]'); pg.click('#dialogBox [data-a=want]'); pg.wait_for_function("document.querySelector('#dialog').hidden"); pg.wait_for_timeout(300)
+    assert [(f['kind'], f['feature'], f['choice'], f['edition']) for f in fbs] == [('open', 'search', '', 'free'), ('want', 'search', 'nav', 'free')], fbs
+    assert len(fbs[0]['device']) == 16 and fbs[0]['device'] == fbs[1]['device'] and set(fbs[0]) == {'device', 'kind', 'feature', 'choice', 'edition'}   # 名前・位置は送らない
+    m0 = pg.evaluate('({lat:__app.state.me.lat,lng:__app.state.me.lng})'); pg.evaluate('p=>{__map.h.dragstart();__map.setCenter(p)}', {'lat': m0['lat'] + 0.01, 'lng': m0['lng']})
+    assert pg.inner_text('#crossDist') == '1.1km'; pg.click('#cross'); assert pg.locator('#crossMenu [data-c=route]').is_visible() and pg.locator('#crossMenu [data-c=back]').is_visible() and not pg.locator('#crossMenu [data-c=info]').is_visible() and not pg.locator('#crossMenu [data-c=near]').is_visible()
+    pg.click('#crossMenu [data-c=route]'); pg.wait_for_selector('#dialogBox #upWant'); pg.click('#dialogBox [data-a=no]'); pg.wait_for_timeout(300); assert [(f['kind'], f['feature']) for f in fbs[2:]] == [('open', 'route'), ('no', 'route')], fbs
+    pg.evaluate("__app.previewRoute({lat:34.7,lng:135.5},'x')"); pg.wait_for_selector('#dialogBox #upWant'); assert pg.locator('#sheet').is_hidden(); pg.click('#dialogBox [data-a=no]')
+    pg.click('#btnMenu'); pg.click('#sheet [data-a=pro]'); pg.wait_for_selector('#dialogBox #upWant'); pg.click('#dialogBox [data-a=no]')
+    pg.click('#btnMenu'); pg.click('#sheet [data-a=set]'); assert pg.locator('#dialogBox [data-k=voice]').count() == 0; pg.click('#dialogBox [data-a=close]')
+    assert not any('routes.googleapis.com' in u or 'geocode' in u for u in requests); pg.click('#btnFollow'); print('free upsell OK', len(fbs))
+    # ここから検索・ナビの確認は有料版で行う
+    pro_from = len(requests); pg.goto(URL + '?edition=pro'); pg.wait_for_function('window.__map && window.__app.state.me'); assert pg.evaluate('__app.edition') == 'pro'
     # 7.5) 地図を動かすと中央に十字が出て、現在地からの距離が分かる。十字からそのままルート検索できる
     if 'on' not in pg.get_attribute('#btnFollow', 'class').split(): pg.click('#btnFollow')
     assert not pg.locator('#cross').is_visible()                                                    # 現在地を追いかけている間は出ない
@@ -156,6 +174,7 @@ with sync_playwright() as p:
     # 8) 検索 → ルート → ナビ（ナビ中も料金とボタンが見える）
     pg.fill('#q', '大阪駅'); pg.press('#q', 'Enter'); pg.wait_for_selector('#results [data-i]'); pg.click('#results [data-i="0"]')
     pg.wait_for_selector('#pinBar:not([hidden])'); pg.click('#pinBar [data-a=nav]'); pg.wait_for_selector('#sheet [data-a=go]'); pg.click('#sheet [data-a=go]'); pg.wait_for_function('!!window.__app.state.nav')
+    assert prefs and set(prefs) == {'TRAFFIC_AWARE'}, prefs                                          # 行き先を決めるときの検索は渋滞を考慮する
     pg.evaluate('p=>__app.onPos(p)', {'lat': 34.6975, 'lng': 135.4868 + 0.0011 * 8, 'acc': 8, 'spd': 11, 'hdg': 90, 't': 0})
     assert pg.inner_text('#navArrow') == '↰' and pg.locator('#fare').is_visible() and pg.locator('#meter').is_visible() and not pg.locator('.search').is_visible()
     assert no_overlap(['#dock', '.navbottom', '.navtop', '#navSpeed', '.navside']) == 5
@@ -165,7 +184,8 @@ with sync_playwright() as p:
     for a in ('traffic', 'fare', 'set'):
         pg.click('#btnMenu'); pg.click(f'#sheet [data-a={a}]'); pg.wait_for_timeout(250)
         if a == 'fare': assert '1.2km まで ¥600' in pg.inner_text('#dialogBox') and '231m ごとに ¥100' in pg.inner_text('#dialogBox') and '1分25秒' in pg.inner_text('#dialogBox'); pg.click('#dialogBox [data-a=close]')
-        if a == 'set': assert pg.locator('#dialogBox [data-k=icEdit]').count() == 0; pg.click('#dialogBox [data-a=close]')
+        if a == 'set': assert pg.locator('#dialogBox [data-k=icEdit]').count() == 1 and pg.locator('#dialogBox [data-k=voice]').count() == 1; pg.click('#dialogBox [data-a=close]')
+    pro_to = len(requests); pg.goto(URL + '?edition=free'); pg.wait_for_function('window.__map && window.__app.state.me'); assert pg.evaluate('__app.edition') == 'free'   # 画面の配置は無料版で確かめる
 
     # 10) 画面の配置：部品どうしが重ならない（スマホ縦向き、タブレット横向き）
     parts = ['[data-m=vacant]', '[data-m=occupied]', '[data-m=pay]', '[data-m=pickup]', '#btnFollow', '.zoom', '.search', '#btnMenu', '#fare']
@@ -265,7 +285,7 @@ with sync_playwright() as p:
     c3.close(); print('fare settings OK')
     b.close()
 
-fb = [u for u in requests if 'firebase' in u or 'firebasedatabase' in u or 'supabase.co' in u or 'vendor/supabase' in u]   # サーバーの設定が無いときは、連携用の部品も読み込まない
+fb = [u for u in requests[:pro_from] + requests[pro_to:] if 'firebase' in u or 'firebasedatabase' in u or ('supabase.co' in u and not u.endswith('/rest/v1/feedback')) or 'vendor/supabase' in u]   # 無料版がサーバーに送るのは、有料版の案内の記録だけ。連携用の部品も読み込まない
 assert not fb, ('サーバーへの通信があってはいけない', fb[:3])
 print('no server traffic OK')
 print('ERRORS:', errors if errors else 'none')

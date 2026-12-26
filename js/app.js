@@ -386,6 +386,7 @@ function updateCross() {
 }
 function crossAction(a) {
   const c = ll(map.getCenter()); $('#crossMenu').hidden = true;
+  if (!PRO && a !== 'back') return showUpsell(a === 'route' ? 'route' : 'search');
   if (a === 'route') previewRoute(c, '地図で指定した地点');
   if (a === 'info') setPin(c);
   if (a === 'near') showQuick();
@@ -427,6 +428,7 @@ function toggleFav() {
 }
 const goPlace = r => { follow = false; setFollowUi(); map.setCenter(r.pos); map.setZoom(17); setPin(r.pos, r.name, r.address); };
 function showQuick() {
+  if (!PRO) return;
   const box = $('#results'); box.hidden = false;
   box.innerHTML = `<div class="near"><small>周辺を探す</small>${NEAR.map(([t, ic, name]) => `<button data-n="${t}">${ic} ${name}</button>`).join('')}</div>`
     + (favs.length ? favs.map((f, i) => `<div class="favrow"><button data-f="${i}"><b>★ ${esc(f.name)}</b><small>${esc(f.address)}${me ? '　' + crossDist(L.haversine(me, f)) : ''}</small></button><button data-fx="${i}" aria-label="お気に入りから外す">✕</button></div>`).join('')
@@ -468,6 +470,7 @@ async function searchPlaces(q) {
   return isAddr ? [...a, ...b] : [...b, ...a];
 }
 async function doSearch() {
+  if (!PRO) return showUpsell('search');
   const q = $('#q').value.trim(); if (!q) return; $('#q').blur();
   const box = $('#results'); box.hidden = false; box.innerHTML = '<button>検索中…</button>';
   const list = await searchPlaces(q);
@@ -475,6 +478,7 @@ async function doSearch() {
   box.onclick = e => { const b = e.target.closest('[data-i]'); box.hidden = true; if (b) goPlace(list[+b.dataset.i]); };
 }
 function twoPointDialog() {
+  if (!PRO) return showUpsell('route');
   dialog(`<h2>2点間のルート</h2><label>出発地（空欄なら現在地）</label><input id="tA" type="text" placeholder="現在地">
     <label>目的地</label><input id="tB" type="text" value="${esc($('#q').value)}">
     <div class="actions"><button class="txt" data-a="close">キャンセル</button><button class="btn blue" style="flex:none" data-a="ok">ルートを表示</button></div>`, {
@@ -493,12 +497,12 @@ function mkRoute(path, duration, desc, steps) {
   let acc = 0; steps.forEach(s => { acc += s.dist * total / sum; s.end = acc; });
   return { path, cum, total, duration, desc, steps, turns: steps.filter(s => L.isTurn(s.man)).length };
 }
-async function routesApi(o, d, via, alt, mod) { // Routes API（渋滞を考慮した経路）
+async function routesApi(o, d, via, alt, mod, traffic) { // Routes API。traffic が true のときだけ渋滞を考慮する（料金が高い検索）
   const wp = p => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
   const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': mapsKey(), 'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline,routes.legs.steps.distanceMeters,routes.legs.steps.navigationInstruction' },
-    body: JSON.stringify({ origin: wp(o), destination: wp(d), intermediates: via.map(wp), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE', computeAlternativeRoutes: alt && !via.length, routeModifiers: { avoidTolls: !!mod.avoidTolls, avoidHighways: !!mod.avoidHighways }, languageCode: 'ja', units: 'METRIC' }),
+    body: JSON.stringify({ origin: wp(o), destination: wp(d), intermediates: via.map(wp), travelMode: 'DRIVE', routingPreference: traffic ? 'TRAFFIC_AWARE' : 'TRAFFIC_UNAWARE', computeAlternativeRoutes: alt && !via.length, routeModifiers: { avoidTolls: !!mod.avoidTolls, avoidHighways: !!mod.avoidHighways }, languageCode: 'ja', units: 'METRIC' }),
   });
   if (!r.ok) throw new Error('Routes API ' + r.status);
   const j = await r.json(); if (!j.routes?.length) throw new Error('経路なし');
@@ -510,9 +514,10 @@ async function directionsSvc(o, d, via, alt, mod) { // 予備：従来の Direct
   return res.routes.map(rt => mkRoute(rt.legs.flatMap(l => l.steps.flatMap(s => s.path.map(ll))), rt.legs.reduce((s, l) => s + (l.duration_in_traffic || l.duration).value, 0), rt.summary || '',
     rt.legs.flatMap(l => l.steps.map(s => ({ text: s.instructions.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), man: s.maneuver || '', dist: s.distance.value })))));
 }
-async function computeRoutes(o, d, via = [], alt = true, mod = cfg) {
+// 渋滞を考慮するのは、行き先を決めるときの最初の検索だけ。道を外れたときの引き直し・探索ナビ・IC の形の取得は、安い検索（渋滞を考慮しない）を使う
+async function computeRoutes(o, d, via = [], alt = true, mod = cfg, traffic = false) {
   const P = p => ({ lat: p.lat, lng: p.lng });
-  try { return await routesApi(P(o), P(d), via.map(P), alt, mod); }
+  try { return await routesApi(P(o), P(d), via.map(P), alt, mod, traffic); }
   catch (e) { console.warn('Routes API が使えないため Directions に切り替え', e); return await directionsSvc(P(o), P(d), via.map(P), alt, mod); }
 }
 let routeLines = [], destMarker = null;
@@ -522,9 +527,10 @@ function drawRoutes(routes, sel) {
   routeLines = routes.map((r, i) => new G.Polyline({ map, path: r.path, strokeColor: i === sel ? '#1565c0' : '#9e9e9e', strokeWeight: i === sel ? 7 : 5, strokeOpacity: i === sel ? .9 : .6, zIndex: i === sel ? 5 : 1 }));
 }
 async function previewRoute(dest, name = '', origin = null, via = []) {
+  if (!PRO) return showUpsell('route');
   const from = origin || me; if (!from) return toast('現在地を取得してからもう一度お試しください');
   clearPin(); closeSheet(); clearRoute(); toast('ルートを検索中…');
-  let routes; try { routes = await computeRoutes(from, dest, via); } catch (e) { console.error(e); return toast('ルートを取得できませんでした（API の設定を確認）', 5000); }
+  let routes; try { routes = await computeRoutes(from, dest, via, true, cfg, true); } catch (e) { console.error(e); return toast('ルートを取得できませんでした（API の設定を確認）', 5000); }
   let sel = 0; follow = false; setFollowUi();
   destMarker = new G.Marker({ map, position: dest, zIndex: 400 });
   const bd = new G.LatLngBounds(); routes[0].path.forEach(p => bd.extend(p)); map.fitBounds(bd, viewPad(320));
@@ -1049,9 +1055,32 @@ function showShare(err = '') {
   $('#shHours').onclick = ev => { const b = ev.target.closest('[data-h]'); if (b) document.querySelectorAll('#shHours [data-h]').forEach(x => x.classList.toggle('on', x === b)); };
 }
 
+// ---- 有料版の案内 ----
+// 無料版で有料の機能を押したときに出す。どの機能が何回押されたか、月額で使いたいと答えた人が何人いるかを、名前も位置情報も付けずに記録する（売れるかどうかを確かめるため）
+let fbSent = 0;
+function fb(kind, feature, choice = '') {
+  if (!SB.url || !SB.key || fbSent++ >= 30) return; // 1 回の起動で送るのは 30 件まで
+  let did = ls.get('did', null); if (!did) { did = [...crypto.getRandomValues(new Uint8Array(8))].map(x => x.toString(16).padStart(2, '0')).join(''); ls.set('did', did); } // 同じ端末を二重に数えないための、でたらめな番号
+  fetch(SB.url + '/rest/v1/feedback', { method: 'POST', keepalive: true, headers: { apikey: SB.key, 'Content-Type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify({ device: did, kind, feature, choice, edition: PRO ? 'pro' : 'free' }) }).catch(() => {});
+}
+const UPSELL = [['nav', 'ナビ・検索'], ['report', '営業日報'], ['analysis', '分析マップ'], ['sync', '記録の保存']];
+function showUpsell(from) {
+  fb('open', from);
+  const list = '<ul style="font-size:14px;color:#444;padding-left:20px;line-height:1.7"><li>目的地の検索、ルート、ナビ、お気に入り地点、周辺検索</li><li>営業日報の自動作成（印刷・CSV）、手取りの見込み</li><li>営業分析マップ</li><li>記録のサーバー保存、位置情報の共有リンク</li></ul>';
+  if (BILLING) return dialog(`<h2>有料版（${PRICE_LABEL}）</h2><p style="font-size:14px;color:#555">この機能は有料版で使えます。</p>${list}<div class="actions"><button class="txt" data-a="close">閉じる</button><button class="btn blue" style="flex:none" data-a="go">申し込みに進む</button></div>`, { go() { fb('want', from, 'buy'); closeDialog(); showAccount(); } });
+  dialog(`<h2>有料版（準備中）</h2><p style="font-size:14px;color:#555">この機能は、乗務員向けの有料版（${PRICE_LABEL}の予定）で使えるようになります。</p>${list}
+    <label>いちばん使いたい機能（発売の参考にします）</label><div class="tags" id="upWant">${UPSELL.map(([k, t]) => `<button data-w="${k}">${t}</button>`).join('')}</div>
+    <p style="font-size:12px;color:#777">送られるのは、押したボタンと選んだ機能だけです。名前・連絡先・位置情報は送りません。</p>
+    <div class="actions"><button class="txt" data-a="no">使わない</button><button class="btn blue" style="flex:none" data-a="want">発売されたら使いたい</button></div>`, {
+    want() { fb('want', from, $('#upWant .on')?.dataset.w || ''); closeDialog(); toast('ありがとうございます。発売の参考にします', 4000); },
+    no() { fb('no', from, $('#upWant .on')?.dataset.w || ''); closeDialog(); },
+  });
+  $('#upWant').onclick = e => { const b = e.target.closest('[data-w]'); if (b) document.querySelectorAll('#upWant [data-w]').forEach(x => x.classList.toggle('on', x === b)); };
+}
+
 function showSettings() {
   const chk = (k, t) => `<button data-a="t" data-k="${k}" class="${cfg[k] ? 'on' : ''}">${t}</button>`;
-  dialog(`<h2>設定</h2><div class="tags">${chk('voice', '音声案内')}${chk('avoidTolls', '有料道路を使わない')}${chk('avoidHighways', '高速を使わない')}${PRO ? chk('icEdit', 'IC の位置を調整する') : ''}</div>
+  dialog(`<h2>設定</h2>${PRO ? `<div class="tags">${chk('voice', '音声案内')}${chk('avoidTolls', '有料道路を使わない')}${chk('avoidHighways', '高速を使わない')}${chk('icEdit', 'IC の位置を調整する')}</div>` : ''}
     ${PRO ? `<p style="font-size:13px;color:#666">「IC の位置を調整する」をオンにすると、高速 IC のラベルをドラッグして正しい位置に直せます。</p>
     <label>営業日の区切り（この時刻より前の乗車は、前日の営業日報に入れる）</label><select id="sDay">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(h => `<option value="${h}" ${h === cfg.dayStart ? 'selected' : ''}>${h}時</option>`).join('')}</select>` : ''}
     ${fareSettingsHtml()}
@@ -1071,7 +1100,8 @@ function showMenu() {
   const item = (a, ic, t, sub = '') => `<button data-a="${a}"><span>${ic}</span><span>${t}${sub ? `<small>${sub}</small>` : ''}</span></button>`;
   const go = f => () => { closeSheet(); f(); };
   sheet('メニュー', `<div class="menu">${PRO ? item('report', '📒', '営業日報', '売上と乗車件数を自動集計') + item('analysis', '🗺', '営業分析マップ', '売上の出やすい場所・曜日・時間帯') : ''}${item('trips', '🧾', '乗車記録', '走行ルートと料金')}${PRO ? item('explore', '🧭', '探索ナビ', '配車記録から巡回ルートを作成') + item('stats', '📊', '配車統計') : ''}
-    ${PRO ? item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`) + item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`) : ''}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${CLOUD && PRO ? item('share', '📡', '位置情報を共有', share ? '共有中（タップで確認・停止）' : 'お客様に現在地のリンクを送る') : ''}${CLOUD ? item('account', PRO ? '👤' : '⭐', PRO ? 'アカウント' : '有料版・アカウント', account ? esc(account.email) : PRO ? 'ログインすると記録がサーバーに保存されます' : `営業日報や分析が使える有料版（${PRICE_LABEL}）`) : ''}${item('set', '🔧', '設定')}</div>`, {
+    ${PRO ? item('legend', '🗂', `統計オーバーレイ ${cfg.legend ? '非表示' : '表示'}`) + item('ic', '🛣', `高速ICハイライト ${cfg.ic ? '非表示' : '表示'}`) : ''}${item('traffic', '🚦', `渋滞情報 ${cfg.traffic ? '非表示' : '表示'}`)}${item('fare', '💴', '料金のしくみ')}${CLOUD && PRO ? item('share', '📡', '位置情報を共有', share ? '共有中（タップで確認・停止）' : 'お客様に現在地のリンクを送る') : ''}${CLOUD ? item('account', PRO ? '👤' : '⭐', PRO ? 'アカウント' : '有料版・アカウント', account ? esc(account.email) : PRO ? 'ログインすると記録がサーバーに保存されます' : `営業日報や分析が使える有料版（${PRICE_LABEL}）`) : ''}${!PRO && !CLOUD ? item('pro', '⭐', '有料版について', `ナビ・営業日報・分析（${PRICE_LABEL}）`) : ''}${item('set', '🔧', '設定')}</div>`, {
+    pro: go(() => showUpsell('menu')),
     share: go(showShare), account: go(() => showAccount()),
     report: go(() => showReport()), analysis: go(() => showAnalysis()),
     explore: go(openExplore), trips: go(showTripList), stats: go(showStats), set: go(showSettings),
@@ -1092,6 +1122,7 @@ function initUi() {
   $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
   const quick = () => { if (!$('#q').value.trim() && !nav) showQuick(); };
   $('#q').addEventListener('focus', quick); $('#q').addEventListener('input', quick);
+  if (!PRO) { document.body.classList.add('free'); $('#q').readOnly = true; $('#q').placeholder = '目的地の検索・ナビ（有料版）'; $('#q').addEventListener('click', () => showUpsell('search')); }
   $('#meter').onclick = e => { const b = e.target.closest('[data-m]'); if (b) pressMeter(b.dataset.m); };
   $('#btnFollow').onclick = () => { follow = !follow; setFollowUi(); if (follow && me) { map.panTo(me); map.setZoom(Math.max(map.getZoom() || 16, 16)); } };
   $('#zin').onclick = () => map.setZoom((map.getZoom() || 16) + 1); $('#zout').onclick = () => map.setZoom((map.getZoom() || 16) - 1);
@@ -1109,7 +1140,7 @@ function initUi() {
   $('#fFix').onclick = fixActiveFare;
   $('#cross').onclick = () => { $('#crossMenu').hidden = !$('#crossMenu').hidden; $('#crossDist').style.visibility = $('#crossMenu').hidden ? '' : 'hidden'; };
   $('#crossMenu').onclick = e => { const a = e.target.closest('[data-c]')?.dataset.c; if (a) crossAction(a); };
-  map.addListener('click', e => { if (nav) return; const p = ll(e.latLng); if (pickResolve) { const r = pickResolve; pickResolve = null; return r(p); } $('#results').hidden = true; setPin(p); });
+  map.addListener('click', e => { if (nav) return; const p = ll(e.latLng); if (pickResolve) { const r = pickResolve; pickResolve = null; return r(p); } $('#results').hidden = true; if (PRO) setPin(p); }); // 無料版では、地点の情報（住所の取得）とそこからのナビは出さない
   // ナビ中のボタン
   $('#navEnd').onclick = () => endNav('ナビを終了しました');
   $('#navMute').onclick = () => { cfg.voice = !cfg.voice; saveCfg(); $('#navMute').textContent = cfg.voice ? '🔊' : '🔇'; if (!cfg.voice) speechSynthesis?.cancel(); };

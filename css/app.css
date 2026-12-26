@@ -261,3 +261,6 @@ body.sharing #btnMenu::after{content:'';position:absolute;top:4px;right:4px;widt
 #sFareBox input,#sPayBox input{font-size:16px;padding:8px;border:1px solid #bbb}
 /* 現在地と十字を結ぶ線（画面に直接描く） */
 .crossline{left:0;top:0;width:100vw;height:100vh;height:100dvh;pointer-events:none;z-index:4!important;overflow:hidden}
+
+/* 無料版：十字のメニューは「ルート検索」（有料版の案内）と「現在地へ」だけ。2点間ボタンは出さない */
+body.free .crossmenu .c-info,body.free .crossmenu .c-near,body.free #btnTwo{display:none}
